@@ -472,3 +472,98 @@ def test_a_rewritten_earlier_source_is_not_accepted():
     assert source.accepted == [bound.where.right]
     assert list(_scan_of(tree).pushed()) == [bound.where.right]
     assert sorted(tree.rows(), key=repr) == sorted([(2,), (5,), (None,), (2,)], key=repr)
+
+
+# --- A term that can raise withholds every term after it (#172) -------------------
+#
+# `ERR` is `b LIKE 'x' ESCAPE 'ab'`: an escape that is not one
+# character, the one run-time error a `WHERE` term has. The double's
+# `accepts` records every call, so "never called" is observable.
+
+_ERR = "b LIKE 'x' ESCAPE 'ab'"
+_ERR2 = "c LIKE 'y' ESCAPE ''"
+_CONSTERR = "'a' LIKE 'a' ESCAPE 'ab'"
+
+
+def _offered_columns(source: _RecordingGadgetSource) -> list[str]:
+    return [term.left.name if isinstance(term, BinaryOp) else type(term).__name__ for term in source.offered]
+
+
+def test_a_raiser_first_offers_nothing_and_accepts_is_never_called():
+    source = _RecordingGadgetSource()
+    tree = _optimized(f"SELECT a FROM gadgets WHERE {_ERR} AND a = 1 AND a = 1", source)
+    assert source.offered == []
+    assert source.accepted == []
+    assert _scan_of(tree).pushed() == ()
+    list(tree.rows())
+    assert source.scan_calls == [()]
+
+
+def test_a_raiser_in_the_middle_offers_only_the_terms_before_it():
+    source = _RecordingGadgetSource()
+    tree = _optimized(f"SELECT a FROM gadgets WHERE a = 1 AND {_ERR} AND c = 3 AND a = 1", source)
+    assert _offered_columns(source) == ["a"]
+    assert len(_scan_of(tree).pushed()) == 1
+
+
+def test_a_raiser_last_changes_nothing():
+    source = _RecordingGadgetSource()
+    tree = _optimized(f"SELECT a FROM gadgets WHERE a = 1 AND c = 3 AND {_ERR}", source)
+    assert _offered_columns(source) == ["a", "c"]
+    assert len(_scan_of(tree).pushed()) == 1
+
+
+def test_two_raisers_behave_as_one():
+    source = _RecordingGadgetSource()
+    _optimized(f"SELECT a FROM gadgets WHERE a = 1 AND {_ERR} AND c = 3 AND {_ERR2}", source)
+    assert _offered_columns(source) == ["a"]
+    other = _RecordingGadgetSource()
+    _optimized(f"SELECT a FROM gadgets WHERE a = 1 AND {_ERR2} AND {_ERR} AND c = 3", other)
+    assert _offered_columns(other) == ["a"]
+
+
+def test_a_raiser_inside_an_or_withholds_the_terms_after_it():
+    source = _RecordingGadgetSource()
+    _optimized(f"SELECT a FROM gadgets WHERE a = 1 AND ({_ERR} OR c = 3) AND c = 3", source)
+    assert _offered_columns(source) == ["a"]
+
+
+def test_a_constant_raiser_does_not_withhold_anything():
+    source = _RecordingGadgetSource()
+    tree = _optimized(f"SELECT a FROM gadgets WHERE {_CONSTERR} AND a = 1 AND c = 3", source)
+    assert len(source.offered) == 3
+    assert len(_scan_of(tree).pushed()) == 1
+
+
+def test_a_term_that_cannot_raise_is_still_offered_after_non_raisers():
+    source = _RecordingGadgetSource()
+    _optimized("SELECT a FROM gadgets WHERE b LIKE 'x' ESCAPE '!' AND a = 1 AND b LIKE 'y' ESCAPE NULL", source)
+    assert len(source.offered) == 3
+
+
+def test_a_raiser_with_empty_capabilities_still_offers_nothing():
+    source = _NoCapabilitySource()
+    tree = _optimized(f"SELECT a FROM gadgets WHERE a = 1 AND {_ERR}", source)
+    assert source.offered == []
+    assert _scan_of(tree).pushed() == ()
+
+
+def test_the_filter_keeps_every_term_when_a_raiser_withholds():
+    source = _RecordingGadgetSource()
+    bound = _bind(f"SELECT a FROM gadgets WHERE {_ERR} AND a = 1")
+    tree = optimize(plan(bound, Path("/nonexistent"), tables={"gadgets": lambda repo: source}))
+    filter_node = child_of(tree)
+    assert isinstance(filter_node, Filter)
+    assert filter_node.predicate() is bound.where
+
+
+def test_optimizing_twice_gives_the_same_result_as_once():
+    sql = f"SELECT a FROM gadgets WHERE a = 1 AND {_ERR} AND c = 3"
+    once = _plan(sql, _RecordingGadgetSource())
+    optimize(once)
+    twice = _plan(sql, _RecordingGadgetSource())
+    optimize(twice)
+    optimize(twice)
+    assert len(_scan_of(once).pushed()) == len(_scan_of(twice).pushed()) == 1
+    first = _scan_of(twice).source()
+    assert len(first.offered) == 2  # one per call: the second call starts from nothing

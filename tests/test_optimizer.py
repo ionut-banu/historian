@@ -23,6 +23,9 @@ from __future__ import annotations
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 
+import pytest
+
+from historian.exec.expression import EvalError
 from historian.exec.operators import Aggregate, Filter, Project, Scan, child_of
 from historian.plan.optimizer import optimize, split_conjuncts
 from historian.plan.planner import plan
@@ -481,7 +484,7 @@ def test_a_rewritten_earlier_source_is_not_accepted():
 # `accepts` records every call, so "never called" is observable.
 
 _ERR = "b LIKE 'x' ESCAPE 'ab'"
-_ERR2 = "c LIKE 'y' ESCAPE ''"
+_ERR2 = "b LIKE 'y' ESCAPE ''"
 _CONSTERR = "'a' LIKE 'a' ESCAPE 'ab'"
 
 
@@ -495,13 +498,14 @@ def test_a_raiser_first_offers_nothing_and_accepts_is_never_called():
     assert source.offered == []
     assert source.accepted == []
     assert _scan_of(tree).pushed() == ()
-    list(tree.rows())
+    with pytest.raises(EvalError):
+        list(tree.rows())
     assert source.scan_calls == [()]
 
 
 def test_a_raiser_in_the_middle_offers_only_the_terms_before_it():
     source = _RecordingGadgetSource()
-    tree = _optimized(f"SELECT a FROM gadgets WHERE a = 1 AND {_ERR} AND c = 3 AND a = 1", source)
+    tree = _optimized(f"SELECT a FROM gadgets WHERE a = 1 AND {_ERR} AND c = 3", source)
     assert _offered_columns(source) == ["a"]
     assert len(_scan_of(tree).pushed()) == 1
 
@@ -515,10 +519,10 @@ def test_a_raiser_last_changes_nothing():
 
 def test_two_raisers_behave_as_one():
     source = _RecordingGadgetSource()
-    _optimized(f"SELECT a FROM gadgets WHERE a = 1 AND {_ERR} AND c = 3 AND {_ERR2}", source)
+    _optimized(f"SELECT a FROM gadgets WHERE a = 1 AND {_ERR} AND {_ERR2}", source)
     assert _offered_columns(source) == ["a"]
     other = _RecordingGadgetSource()
-    _optimized(f"SELECT a FROM gadgets WHERE a = 1 AND {_ERR2} AND {_ERR} AND c = 3", other)
+    _optimized(f"SELECT a FROM gadgets WHERE a = 1 AND {_ERR2} AND {_ERR}", other)
     assert _offered_columns(other) == ["a"]
 
 

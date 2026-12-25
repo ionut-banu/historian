@@ -181,7 +181,9 @@ names for itself. `accepts()` answers from the term's shape alone,
 with no I/O.
 
 **Pushdown may only reduce the input to a superset of the matching
-rows, and the `Filter` operator is never removed in v1.**
+rows, and the `Filter` operator is never removed in v1.** It must also
+not change which error a query raises: a term is offered to a scan only
+when no term before it can raise (see "Pushdown negotiation").
 
 This refines what the earlier design discussion assumed. Letting a scan
 claim a predicate is *exactly* satisfied — and deleting the filter
@@ -680,7 +682,8 @@ against the oracle (`_docs/decisions.md`, 2026-10-06, #141):
 - A moved term is never offered to the scan. Pushdown negotiation (next
   section) looks only at the query's own `WHERE`, and a moved term is
   not part of it; the planner does this, not the optimizer, so
-  `--no-pushdown` moves the same terms.
+  `--no-pushdown` moves the same terms. Once #172's rule is in, a moved
+  term can be offered under it, after every `WHERE` term (#194).
 
 A moved term with no column reference is a constant: like a constant
 `WHERE` term it is decided once, before any row, after every constant
@@ -890,7 +893,9 @@ The optimizer's one job in v1.
    is not split - a disjunction is one term, and pushes down only if a
    scan accepts the whole thing.
 2. Offer each term to the scan beneath it, left to right, one
-   `accepts(term)` call per term. The terms offered are the terms as
+   `accepts(term)` call per term offered - except that a term that can
+   raise, and every term after it, is not offered (the next
+   subsection). The terms offered are the terms as
    rewritten by constant propagation (see above), the same objects the
    `Filter` keeps: a term in which a column became a constant is
    offered with the constant in it, and a scan that recognises only a
@@ -909,6 +914,72 @@ deleted, and then every scan becomes a place where wrong rows reach
 the user. Keeping the filter costs one pass over an already-reduced
 row set, and confines any pushdown bug to performance rather than
 correctness.
+
+#### Pushdown cannot change which error is raised
+
+SQLite evaluates the `WHERE` terms of a row left to right and stops at
+the first one that is not `TRUE`, so a term only raises on rows that
+every term before it kept. A scan that drops rows for a pushed term
+takes those rows away from every term before it: `WHERE ERR AND path
+LIKE 'zzz%'` raises in SQLite (every row reaches `ERR`) and returns
+`0` rows from a scan that blamed nothing. The `Filter` keeping every
+term does not help, because the rows never reach it. Measured against
+the oracle (Python `sqlite3` 3.50.4; `_docs/decisions.md`, 2026-10-11,
+#172), with `ERR` for `path LIKE 'a' ESCAPE 'ab'`, over `tiny`: the
+query raises with `--no-pushdown` and in SQLite and not with pushdown,
+and so does the same shape with an `IN`, with a term between, with
+the raiser inside an `OR` (`(ERR OR line_no = 1) AND path = 'zzz'`),
+under `IS NULL`, and under a `GROUP BY` or an `ORDER BY`. The owner
+chose to replicate SQLite rather than record the difference.
+
+The rule. A bound term **can raise** when its tree holds, anywhere (an
+operand of `AND`, `OR` or `NOT` included - evaluation order, short
+circuits and the integer-literal rule are not considered, so a term
+that never runs `ERR` is still one that can), either
+
+- a `LIKE` with an `ESCAPE` clause whose escape is not a text literal
+  of exactly one character and not the `NULL` literal. `ESCAPE '!'`
+  and `ESCAPE NULL` cannot raise; `ESCAPE ''`, `ESCAPE 'ab'`, `ESCAPE
+  10`, `ESCAPE path` and `ESCAPE (line_no || 'x')` can. (`ESCAPE 1` does
+  not raise in SQLite, and is still "can raise" here: the rule is
+  conservative and looks at the shape, not the value.) Or
+- a function call of any kind, since a scalar function can raise
+  (`abs` of the smallest integer, once there is one) and none exists
+  in v1.
+
+Nothing else raises in a `WHERE` term today: comparisons, arithmetic,
+`||`, `IS`, `IN`, `BETWEEN`, `LIKE` without `ESCAPE` and the unary
+operators do not. A term with no column reference (a constant term,
+see "`WHERE` terms with no column reference") never counts: the
+`ConstantGuard` evaluates it before any row, so no pushed term can
+hide it. `CONSTERR AND path LIKE 'zzz%'` and `path LIKE 'zzz%' AND
+CONSTERR` both raise, with and without pushdown, and stay pushed.
+
+The negotiation walks the terms left to right with one flag, "a term
+that can raise has been seen". A term that is not constant and can
+raise sets the flag; while it is set no term is offered. A term before
+the first raiser is offered as before. So the terms offered are
+exactly the longest prefix of the `WHERE` terms in which none can
+raise, and both options the issue named ("push a term only when every
+term to its left cannot raise" and "push only terms that precede every
+term that can raise") are the same rule. A scan only accepts shapes
+that cannot raise, so a raiser is never one it would have accepted: the
+terms it gives up are the ones after it. A term to the right of a
+pushed term is untouched: a row the pushed term drops would have
+stopped SQLite at that term, before any term to its right.
+
+What it costs: `WHERE ERR AND path LIKE 'src/%'` blames every
+tracked path, and `--explain` shows `pushed: none`. `WHERE path LIKE
+'src/%' AND ERR` still blames only the paths under `src/`, and so does
+any query with no term that can raise, which is every query a user
+writes without an `ESCAPE`. Constant propagation (#142) already turns
+`WHERE ERR AND path = 'zzz'` into a constant `ERR` that the guard
+decides; the rule covers the shapes propagation does not.
+
+`can_raise` is one plain function in `sql/walk.py`, a loop over an
+explicit stack of nodes (#107), beside `is_constant_term`; a new
+construct that can raise at run time updates it in the same change.
+`--no-pushdown` is unaffected, as it never calls the optimizer.
 
 The consequence for tests is that pushdown has two distinct failure
 modes and they need different tests. Pushdown that returns the *wrong*
@@ -1241,9 +1312,20 @@ blame with WHERE author_name = 'Ana'     blamed everything, correctly
 commits with LIMIT 5, no ORDER BY        walked at most 5 commits
 ```
 
-The third case matters as much as the first: a predicate that cannot
-push down must still produce correct results, and the test that proves
-it is the one asserting the scan did *not* try to be clever.
+```
+blame with WHERE ERR AND path LIKE 'src/%'   offered nothing, blamed from the start
+blame with WHERE path LIKE 'src/%' AND ERR   blamed only paths under src/
+```
+
+The two cases above say what the rule withholds and what it keeps. Next
+to them, a query with the same shapes runs through the differential
+harness and must raise or return exactly what SQLite does, with and
+without pushdown.
+
+The third case in the first block matters as much as the first: a
+predicate that cannot push down must still produce correct results, and
+the test that proves it is the one asserting the scan did *not* try to
+be clever.
 
 The record is exposed on the scan object, not through global state, so
 tests observe it without a mechanism that could alter behaviour.

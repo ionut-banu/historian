@@ -924,7 +924,7 @@ takes those rows away from every term before it: `WHERE ERR AND path
 LIKE 'zzz%'` raises in SQLite (every row reaches `ERR`) and returns
 `0` rows from a scan that blamed nothing. The `Filter` keeping every
 term does not help, because the rows never reach it. Measured against
-the oracle (Python `sqlite3` 3.50.4; `_docs/decisions.md`, 2026-10-11,
+the oracle (Python `sqlite3` 3.50.4; `_docs/decisions.md`, 2026-12-25,
 #172), with `ERR` for `path LIKE 'a' ESCAPE 'ab'`, over `tiny`: the
 query raises with `--no-pushdown` and in SQLite and not with pushdown,
 and so does the same shape with an `IN`, with a term between, with

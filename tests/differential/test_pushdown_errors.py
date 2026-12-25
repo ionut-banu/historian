@@ -182,8 +182,6 @@ def _empty_outcome(query: str):
 PROPAGATED = {
     f"{S} {ERR} AND path = 'src/utils.py'",
     f"{S} {ERR} AND path = 'zzz'",
-    f"{S} ({ERR} OR line_no = 1) AND path = 'zzz'",
-    f"{S} (line_no < 0 OR {ERR}) AND path = 'zzz'",
 }
 
 

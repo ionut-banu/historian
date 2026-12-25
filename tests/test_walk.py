@@ -41,6 +41,7 @@ from historian.sql.ast import (
 from historian.sql.lexer import Position
 from historian.sql.walk import (
     BoundColumnRef,
+    can_raise,
     children,
     contains_aggregate,
     expr_shape_equal,
@@ -892,3 +893,128 @@ def test_is_constant_term_on_a_deep_tree(recursion_limit_1000_walk):
     for _ in range(20_000):
         node = _is_null(node)
     assert walk.is_constant_term(node) is False
+
+
+# --- can_raise (#172) ------------------------------------------------------------
+#
+# A bound `WHERE` term can raise when its tree holds, anywhere, a
+# `FunctionCall`, or a `Like` whose `escape` is not absent, not the
+# `NULL` literal and not a one-character text literal. Shape, not
+# value: `ESCAPE 1` raises nothing in SQLite and is still "can raise".
+
+#: Every `Expr` node class, classified. Adding a node class fails
+#: `test_every_expr_node_class_is_classified_for_can_raise` until it is
+#: named here, and a node that can raise must also be handled by
+#: `can_raise`.
+_CAN_RAISE_CLASSIFICATION = {
+    "And": "no",
+    "Between": "no",
+    "BinaryOp": "no",
+    "BoundColumnRef": "no",
+    "ColumnRef": "no",
+    "FixedColumnRef": "no",
+    "FunctionCall": "yes",
+    "In": "no",
+    "Is": "no",
+    "Like": "only with an escape that is not a one-character text literal or NULL",
+    "Literal": "no",
+    "Not": "no",
+    "Or": "no",
+    "Star": "no",
+    "UnaryOp": "no",
+}
+
+
+def test_every_expr_node_class_is_classified_for_can_raise():
+    assert {cls.__name__ for cls in _TYPES} == set(_CAN_RAISE_CLASSIFICATION)
+
+
+def _bound_where(sql_where: str) -> Expr:
+    from historian.catalog import SCHEMAS
+    from historian.sql.lexer import tokenize
+    from historian.sql.parser import parse
+
+    return binder.bind(parse(tokenize(f"SELECT path FROM blame WHERE {sql_where}")), catalog=SCHEMAS).where
+
+
+@pytest.mark.parametrize(
+    "where",
+    [
+        "path LIKE 'a' ESCAPE 'ab'",
+        "path LIKE 'a' ESCAPE ''",
+        "path LIKE 'a' ESCAPE 10",
+        "path LIKE 'a' ESCAPE 1",
+        "path LIKE 'a' ESCAPE path",
+        "path LIKE 'a' ESCAPE (line_no || 'x')",
+        "path LIKE 'a' ESCAPE '!' || ''",
+        "path NOT LIKE 'a' ESCAPE 'ab'",
+        "path LIKE 'a' ESCAPE 'ab' OR line_no = 1",
+        "line_no = 1 OR path LIKE 'a' ESCAPE 'ab'",
+        "NOT (path LIKE 'a' ESCAPE 'ab')",
+        "(path LIKE 'a' ESCAPE 'ab') IN (0, 1)",
+        "1 IN (2, path LIKE 'a' ESCAPE 'ab')",
+        "(path LIKE 'a' ESCAPE 'ab') BETWEEN 0 AND 1",
+        "1 BETWEEN 0 AND (path LIKE 'a' ESCAPE 'ab')",
+        "(path LIKE 'a' ESCAPE 'ab') IS NULL",
+        "((path LIKE 'a' ESCAPE 'ab') || 'x') = '1x'",
+        "((((path LIKE 'a' ESCAPE 'ab'))))",
+        "'a' LIKE 'a' ESCAPE 'ab'",
+        "path LIKE ('a' LIKE 'a' ESCAPE 'ab')",
+        "-(path LIKE 'a' ESCAPE 'ab') = 0",
+    ],
+)
+def test_can_raise_is_true_for(where):
+    assert can_raise(_bound_where(where)) is True
+
+
+@pytest.mark.parametrize(
+    "where",
+    [
+        "path LIKE 'a' ESCAPE '!'",
+        "path LIKE 'a' ESCAPE NULL",
+        # Parentheses make no node: this is the literal `'!'`.
+        "path LIKE 'a' ESCAPE (('!'))",
+        "path LIKE 'a'",
+        "path NOT LIKE 'a%'",
+        "path = 'x' AND line_no > 1",
+        "path = 'x' OR line_no + 1 * 2 > 1",
+        "NOT (line_no = 1)",
+        "line_no IN (1, 2, 3)",
+        "line_no BETWEEN 1 AND 3",
+        "path IS NULL",
+        "path IS NOT line_no",
+        "(path || 'x') = 'yx'",
+        "-line_no = 1",
+        "1 = 1",
+    ],
+)
+def test_can_raise_is_false_for(where):
+    assert can_raise(_bound_where(where)) is False
+
+
+def test_can_raise_is_true_for_a_function_call_anywhere():
+    node = BinaryOp(op=Operator.ADD, left=_col(), right=_count(), position=_POS)
+    assert can_raise(_count()) is True
+    assert can_raise(node) is True
+    assert can_raise(Not(node, _POS)) is True
+
+
+def test_can_raise_ignores_a_fixed_column_and_a_column():
+    assert can_raise(_col()) is False
+    assert can_raise(Literal("ab", _POS)) is False
+
+
+def test_can_raise_on_a_deep_and_chain():
+    node: Expr = BinaryOp(op=Operator.EQ, left=_col(), right=Literal(1, _POS), position=_POS)
+    for _ in range(5000):
+        node = And(node, BinaryOp(op=Operator.EQ, left=_col(), right=Literal(1, _POS), position=_POS), _POS)
+    assert can_raise(node) is False
+    node = And(node, _count(), _POS)
+    assert can_raise(node) is True
+
+
+def test_can_raise_on_deep_nesting():
+    node: Expr = Like(_col(), Literal("a", _POS), False, _POS, Literal("ab", _POS))
+    for _ in range(5000):
+        node = Not(node, _POS)
+    assert can_raise(node) is True

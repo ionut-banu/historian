@@ -771,3 +771,126 @@ def test_no_pushdown_blames_every_path_only_when_the_guard_passes(tiny_repo):
     assert rows == []
     assert source.blamed_paths == []
     assert source.git_invocations == 0
+
+
+# --- A term that can raise withholds every term after it (#172) ---------------
+#
+# `ERR` is `path LIKE 'a' ESCAPE 'ab'`. A scan that drops rows for a
+# pushed term takes them away from every term before it, so a term is
+# offered only when no term before it can raise. A query that raises
+# stops at the first row it evaluates: `blamed` is what was blamed by
+# then. Numbers measured over `tiny`; the "main" figures are what the
+# build before #172 gave.
+
+ERR = "path LIKE 'a' ESCAPE 'ab'"
+
+
+def _check_raises(query: str, repo: Path, *, blamed: list[str], invocations: int, pushed: int):
+    from historian.exec.expression import EvalError
+
+    built: list[BlameScan] = []
+
+    def factory(r: Path) -> BlameScan:
+        built.append(BlameScan(r))
+        return built[-1]
+
+    tree = optimize(plan(bind(parse(tokenize(query)), catalog=SCHEMAS), repo, tables={"blame": factory}))
+    with pytest.raises(EvalError, match="ESCAPE expression must be a single character"):
+        list(tree.rows())
+    node = tree
+    while not isinstance(node, Scan):
+        node = child_of(node)
+    assert built[0].blamed_paths == blamed
+    assert built[0].git_invocations == invocations
+    assert len(node.pushed()) == pushed
+
+
+@pytest.mark.parametrize(
+    "where",
+    [
+        f"{ERR} AND path LIKE 'zzz%'",  # main: returns 0, 1 pushed, [], 1
+        f"{ERR} AND path LIKE 'src%'",  # main: 1 pushed, ['src/utils.py'], 2
+        f"{ERR} AND path IN ('src/utils.py', 'feature/thing.py')",  # main: 1 pushed, ['src/utils.py']
+        f"{ERR} AND path > 'zzz'",  # unchanged: cannot push
+    ],
+)
+def test_a_raiser_first_withholds_the_path_term_and_blames_from_the_start(tiny_repo, where):
+    _check_raises(
+        f"SELECT count(*) FROM blame WHERE {where}",
+        tiny_repo,
+        blamed=["feature/thing.py"],
+        invocations=2,
+        pushed=0,
+    )
+
+
+def test_a_term_before_the_raiser_is_still_pushed(tiny_repo):
+    _check_raises(
+        f"SELECT count(*) FROM blame WHERE path LIKE 'src%' AND {ERR} AND line_no > 0",
+        tiny_repo,
+        blamed=["src/utils.py"],
+        invocations=2,
+        pushed=1,
+    )
+
+
+def test_a_raiser_after_the_pushed_term_is_never_reached(tiny_repo):
+    rows = _check(
+        f"SELECT count(*) FROM blame WHERE path LIKE 'zzz%' AND {ERR}",
+        tiny_repo,
+        blamed=[],
+        invocations=1,
+        pushed=1,
+    )
+    assert rows == [(0,)]
+
+
+def test_a_predicate_that_cannot_push_is_unchanged_by_a_raiser(tiny_repo):
+    _check_raises(
+        f"SELECT count(*) FROM blame WHERE {ERR} AND author_name = 'x'",
+        tiny_repo,
+        blamed=["feature/thing.py"],
+        invocations=2,
+        pushed=0,
+    )
+
+
+def test_a_constant_raiser_does_not_withhold_and_raises_before_any_git_call(tiny_repo):
+    _check_raises(
+        f"SELECT count(*) FROM blame WHERE {CONSTERR} AND path = 'src/utils.py'",
+        tiny_repo,
+        blamed=[],
+        invocations=0,
+        pushed=1,
+    )
+
+
+def test_a_constant_term_does_not_withhold(tiny_repo):
+    rows = _check(
+        "SELECT path FROM blame WHERE 1 = 1 AND path = 'src/utils.py'",
+        tiny_repo,
+        blamed=["src/utils.py"],
+        invocations=2,
+        pushed=1,
+    )
+    assert len(rows) == 2
+
+
+@pytest.mark.parametrize("escape", ["'!'", "NULL"])
+def test_an_escape_that_cannot_raise_does_not_withhold(tiny_repo, escape):
+    rows, scan_op, source = _run(
+        f"SELECT path FROM blame WHERE path LIKE 'a' ESCAPE {escape} AND path LIKE 'src%'", tiny_repo
+    )
+    assert rows == []
+    assert len(scan_op.pushed()) == 1
+    assert source.blamed_paths == ["src/utils.py"]
+
+
+def test_a_query_with_no_raiser_still_blames_one_file(tiny_repo):
+    _check(
+        "SELECT path FROM blame WHERE path = 'src/utils.py' AND line_no > 1",
+        tiny_repo,
+        blamed=["src/utils.py"],
+        invocations=2,
+        pushed=1,
+    )

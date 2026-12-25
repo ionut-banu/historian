@@ -623,3 +623,42 @@ def test_literal_sweep(tiny_repo, tiny_conn, cached_tables, queries):
 @pytest.mark.parametrize("queries", _IN_BETWEEN_GROUPS)
 def test_in_between_sweep(tiny_repo, tiny_conn, cached_tables, queries):
     _assert_all_agree(tiny_conn, tiny_repo, queries, cached_tables)
+
+
+# --- A pushable `path` leaf (#172) ----------------------------------------------
+#
+# The sweeps above serve cached rows from a source with no capability, so
+# no term is ever offered to a scan, which is how a pushed term hiding a
+# raiser to its left was missed. This runs every `AND` chain of two and
+# three leaves, and every `OR` of two, over a pushable leaf, an
+# unpushable one, a true and a false row leaf and `ERR`, through the
+# real `BlameScan` (pushdown on), against SQLite. The pushable leaves
+# are `path LIKE 'zzz%'` (matches nothing) and `path LIKE 'src%'`.
+
+PUSH_LEAVES = {
+    "P": "path LIKE 'zzz%'",
+    "S": "path LIKE 'src%'",
+    "T": "line_no >= 1",
+    "F": "line_no > 5",
+    "E": ERR,
+}
+
+
+def _push_queries() -> list[str]:
+    queries = []
+    for count in (2, 3):
+        for leaves in itertools.product(PUSH_LEAVES.values(), repeat=count):
+            queries.append("SELECT path, line_no FROM blame WHERE " + " AND ".join(f"({leaf})" for leaf in leaves))
+    for leaves in itertools.product(PUSH_LEAVES.values(), repeat=2):
+        queries.append("SELECT path, line_no FROM blame WHERE " + " OR ".join(f"({leaf})" for leaf in leaves))
+    return queries
+
+
+def test_pushable_leaf_sweep(tiny_repo, tiny_conn):
+    queries = _push_queries()
+    assert len(queries) == 25 + 125 + 25
+    outcomes = [_compare(tiny_conn, tiny_repo, query, SCAN_FACTORIES) for query in queries]
+    problems = [problem for _, problem in outcomes if problem]
+    assert not problems, f"{len(problems)} of {len(queries)} disagree:\n" + "\n".join(problems[:20])
+    # Both outcomes are reached, so agreement is not two engines failing alike.
+    assert {outcome for outcome, _ in outcomes} == {"rows", "error"}

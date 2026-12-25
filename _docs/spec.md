@@ -667,6 +667,20 @@ against the oracle (`_docs/decisions.md`, 2026-10-06, #141):
   'ab' AND CONSTERR IN ()` raises nothing), and a value still
   evaluates it (`HAVING (CONSTERR IN ()) = 0` raises). `--explain`
   prints the `HAVING` it plans.
+- A `HAVING` whose root is `x IN ()` needs no clause flag on `Filter`.
+  The planner has already rewritten it to `0 AND x` (a call in `x`) or
+  to `0` (none), so the root is an `AND` and the planner knows which
+  clause it serves. What `x` then does is what SQLite does, measured
+  on the pinned oracle over `tiny` and an empty `blame` (#174), with
+  `ERR` as `path LIKE 'a' ESCAPE 'ab'`. `GROUP BY path HAVING (ERR) IN
+  ()` raises: `x` has only group keys, so it moves below the
+  aggregate and runs per row, and over an empty input it returns no
+  rows. `HAVING (max(path) LIKE 'a' ESCAPE 'ab') IN ()` raises nothing,
+  with or without a `GROUP BY`: `x` holds an aggregate, stays in
+  `HAVING`, and the condition skips it. `x NOT IN ()` raises nothing
+  in either place. `x IN ()` under `= 0`, `IS NULL` or `+ 1`, in
+  `ORDER BY` and as a `GROUP BY` key is value context and always
+  evaluates `x`: it raises once there is a row and never over none.
 - The moved terms run in `HAVING` order, after every term of the
   query's own `WHERE`, and each is evaluated as written, over the
   scan's row. They leave `HAVING`: the planner builds one `Filter`

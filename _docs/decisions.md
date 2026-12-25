@@ -4061,3 +4061,33 @@ above to the oracle's outcome with and without pushdown;
 `tests/pushdown/test_blame_pushdown.py` asserts the blamed paths for
 each; `tests/test_optimizer.py` and `tests/test_walk.py` pin which
 terms are offered and which terms can raise.
+
+2026-12-25 - A HAVING root `x IN ()` needs no clause flag: the planner already splits it
+
+Issue #174 asked whether `Filter` must know which clause it serves,
+because on SQLite 3.50.4 the left side of an empty `IN` is evaluated in
+value context and `SELECT count(*) FROM blame GROUP BY path HAVING
+(path LIKE 'a' ESCAPE 'ab') IN ()` raises, where historian returned
+rows when it was filed (#117's QA found it). Re-measured on the pinned
+oracle against `main` after #141 and #171 (88 queries: the empty `IN`
+and `NOT IN` over `ERR`, a column-free `CONSTERR` and an aggregate
+operand, in `WHERE`, `HAVING` with and without a `GROUP BY`, `ORDER
+BY`, a `GROUP BY` key, the select list, and under `+ 1`, `= 0`, `IS
+NULL`, `NOT`, `AND` and `OR`; over `tiny` and an empty `blame`;
+historian with and without pushdown): no difference. #171 round 2
+plans `x IN ()` as `0 AND x` before moving terms, so the root of
+`HAVING` is an `AND` and the `x` is a term of its own: it moves below
+the aggregate when it holds only group keys (and raises per row, as
+SQLite's `WHERE` does) and stays in `HAVING`, skipped by the
+condition, when it holds an aggregate. The owner's rule is Replicate
+(SQLite is right), and that is already what happens.
+
+Rejected: a context flag on `Filter` (`Filter(..., clause=...)`). It
+would add state to an operator the spec keeps boring, duplicate a
+decision the planner has made, and be wrong for the moved terms, which
+are `WHERE` terms. What remains is tests: no shape above had a
+differential test with a column operand, and the ones with `ORDER BY`,
+a `GROUP BY` key, `+`, `=` and `IS NULL` over an empty `IN` had none
+at all (#117 pinned only the select list and `WHERE`). The spec's
+"`HAVING` terms that move below the aggregate" section says what
+`HAVING x IN ()` does.

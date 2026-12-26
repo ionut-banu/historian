@@ -106,3 +106,7 @@ This README describes what exists. It is not the specification.
 - [`_docs/spec.md`](_docs/spec.md) — what historian is, in full
 - [`_docs/decisions.md`](_docs/decisions.md) — why, dated, append-only
 - [`_docs/process.md`](_docs/process.md) — how the work is organised
+
+## License
+
+[MIT](LICENSE)

@@ -156,13 +156,13 @@ def test_moved_having_filter_line_sits_above_the_where_filter_line():
 def test_a_propagated_constant_prints_in_the_columns_place():
     """#142: the source keeps its column; every other `line_no` prints
     as the constant, converted by the column's affinity (`'05'` is the
-    INTEGER `5`). The fake accepts `=` terms, so the source is pushed."""
-    lines = _explain(
-        "SELECT path FROM blame WHERE NOT (line_no = 5 AND path LIKE 'a' ESCAPE 'ab') AND line_no = '05'"
-    )
+    INTEGER `5`). The fake accepts `=` terms, so the source is pushed.
+    The `LIKE` has no `ESCAPE`: a term that can raise would withhold
+    `line_no = '05'` from the scan (#172)."""
+    lines = _explain("SELECT path FROM blame WHERE NOT (line_no = 5 AND path LIKE 'a') AND line_no = '05'")
     assert lines == [
         "Project (path)",
-        "  Filter ((NOT (5 = 5 AND path LIKE 'a' ESCAPE 'ab')) AND line_no = '05')",
+        "  Filter ((NOT (5 = 5 AND path LIKE 'a')) AND line_no = '05')",
         "    FakeScan (pushed: line_no = '05' -> 1 of 5 paths)",
     ]
 

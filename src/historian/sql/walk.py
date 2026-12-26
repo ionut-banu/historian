@@ -64,6 +64,7 @@ from historian.values import Value
 __all__ = [
     "BoundColumnRef",
     "FixedColumnRef",
+    "can_raise",
     "children",
     "contains_aggregate",
     "expr_shape_equal",
@@ -329,6 +330,38 @@ def is_constant_term(expr: Expr) -> bool:
             raise AssertionError("sql/walk.py: is_constant_term needs a bound tree")
         pending.extend(children(node))
     return True
+
+
+def can_raise(expr: Expr) -> bool:
+    """Whether *expr* - one bound `WHERE` term - can raise an error
+    when evaluated (#172): its tree holds, anywhere, a `FunctionCall`
+    (a scalar function can raise, and none exists yet) or a `Like` whose
+    `escape` is not absent, not the `NULL` literal and not a text
+    literal of exactly one character - the only run-time error a
+    `WHERE` term has in v1 is `ESCAPE expression must be a single
+    character`.
+
+    Decided from the tree's shape alone, never its value or the
+    evaluation order, so it is conservative on purpose: `ESCAPE 1`
+    (which SQLite does not reject), `ERR OR 1` (which never runs `ERR`)
+    and `ESCAPE '!' || ''` all count as "can raise". A wrong "can" costs
+    a scan some work; a wrong "cannot" would hide an error. A construct
+    that can raise at run time updates this function in the same
+    change. A loop over an explicit stack of nodes (#107)."""
+    pending: list[Expr] = [expr]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, FunctionCall):
+            return True
+        if isinstance(node, Like) and node.escape is not None:
+            escape = node.escape
+            one_character = isinstance(escape, Literal) and (
+                escape.value is None or (type(escape.value) is str and len(escape.value) == 1)
+            )
+            if not one_character:
+                return True
+        pending.extend(children(node))
+    return False
 
 
 def is_aggregate_query(group_by: Sequence[Expr], exprs: Iterable[Expr]) -> bool:

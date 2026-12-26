@@ -12,10 +12,17 @@ pushed into scans"). Issue #121.
    at the top. The `Filter` of `HAVING` terms that moved below the
    aggregate (#141) is marked not negotiable (`Filter.negotiable()`)
    and is never split or offered, even when there is no `WHERE` and it
-   sits directly above the `Scan` (#172).
+   sits directly above the `Scan` (#141; offering them under the same
+  rule is #194).
 2. Offer each term to the scan, in that order, by calling
    `source.accepts(term)` - unless `source.capabilities()` is empty,
-   in which case nothing is offered at all.
+   in which case nothing is offered at all, and unless a term before it
+   can raise (#172): a scan that drops rows for a pushed term takes
+   them away from every term before it, and SQLite runs those terms on
+   every row first, so `ERR AND path LIKE 'zzz%'` must still raise. The
+   terms offered are the longest prefix of the `WHERE` terms in which
+   no non-constant term `can_raise` (`sql/walk.py`); a constant term
+   never counts, the `ConstantGuard` decides it before any row.
 3. Record the accepted terms, in offered order, on the `Scan`
    (`Scan.set_pushed`), which passes them to `source.scan(pushed=...)`.
 4. Leave the `Filter` in place, unchanged, with every term still in
@@ -48,7 +55,7 @@ no dispatch tables (AGENTS.md), so it ports to Rust as a `match`.
 from __future__ import annotations
 
 from historian.exec.operators import Filter, Operator, Predicate, Scan, child_of
-from historian.sql.walk import split_conjuncts
+from historian.sql.walk import can_raise, is_constant_term, split_conjuncts
 
 # `split_conjuncts` lives in `sql/walk.py` (#141), shared with the
 # planner's `HAVING` split, and is re-exported here.
@@ -67,11 +74,17 @@ def optimize(tree: Operator) -> Operator:
     nothing, or only the `Filter` of moved `HAVING` terms above the
     scan) the `Scan` is left pushing nothing.
 
+    The terms offered are the longest prefix with no term that can
+    raise (#172): the loop sets one flag at the first non-constant term
+    for which `can_raise` is true, and offers that term and every later
+    one to nobody, so `accepts()` is not called for them. A term that can
+    raise is never offered, even to a scan that would accept it.
+
     A `Filter` anywhere else is never negotiated: `HAVING`, above
     `Aggregate`, ranges over aggregate output rows, and the moved
     `HAVING` terms (#141), above the `WHERE` `Filter` or marked not
-    negotiable when directly above the `Scan`, are kept out of
-    pushdown on purpose (#172).
+    negotiable when directly above the `Scan`, are not offered
+    (#194 will offer them under the same rule).
     """
     parent: Operator | None = None
     node: Operator = tree
@@ -93,7 +106,12 @@ def optimize(tree: Operator) -> Operator:
         return tree
 
     accepted: list[Predicate] = []
+    raiser_seen = False
     for term in split_conjuncts(parent.predicate()):
+        if not raiser_seen and not is_constant_term(term) and can_raise(term):
+            raiser_seen = True
+        if raiser_seen:
+            continue
         if source.accepts(term):
             accepted.append(term)
     scan.set_pushed(accepted)

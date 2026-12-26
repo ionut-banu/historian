@@ -3990,3 +3990,74 @@ move, stay and are guarded. One planner test changed by design: its
 `HAVING 0 AND 'a' = 'a' AND ...` folds `0 AND 'a' = 'a'`, so `'a' =
 'a'` no longer moves; the test now also covers the order with the `0`
 after a call, where it still moves.
+
+2026-12-25 - Pushdown may not change which error is raised: withhold every term after one that can raise
+
+Issue #172. The owner chose "Replicate" over "accept the difference":
+SQLite is the definition of correct (§1), and the difference is an
+error versus no error on a query a user can write. The measurements
+are against the oracle (Python `sqlite3` 3.50.4) over `tiny`, `ERR`
+being `path LIKE 'a' ESCAPE 'ab'`, each also run with `--no-pushdown`.
+
+#171 fixed the half where the earlier term lost its column to
+constant propagation: `ERR AND path = 'zzz'`, `path = 'zzz' AND ERR`
+and `ERR AND path IN ('zzz')` raise in SQLite and in historian, with
+pushdown and without, because `ERR` became a constant term the guard
+decides before the scan is read. What stayed is every shape where the
+earlier term keeps a column. SQLite raises in all of these, and
+historian with pushdown returned a result, because the scan dropped the
+rows before `ERR` was run on them: `ERR AND path LIKE 'zzz%'`, `ERR AND
+path IN ('zzz', 'yyy')`, `ERR AND path LIKE 'src%' AND path LIKE
+'zzz%'`, `path LIKE 'src%' AND ERR AND path LIKE 'zzz%'`, `ERR AND
+line_no = 1 AND path LIKE 'zzz%'`, `(ERR OR line_no = 1) AND path =
+'zzz'`, `(line_no < 0 OR ERR) AND path = 'zzz'`, `(ERR) IS NULL AND
+path LIKE 'zzz%'`, the same with `ESCAPE ''`, `ESCAPE 10`, `ESCAPE
+path` and `ESCAPE (line_no || 'x')`, and `WHERE ERR AND path LIKE
+'zzz%' GROUP BY path` and `... ORDER BY 1`. Every one raises with
+`--no-pushdown`. What agrees and must stay so: `path LIKE 'zzz%' AND
+ERR` (no row reaches `ERR`, SQLite returns `0` rows), `ESCAPE '!'`,
+`ESCAPE NULL` and `ESCAPE 1` (none raises), a constant `CONSTERR` in
+either order (the guard), `WHERE line_no < 0 AND ERR AND path LIKE
+'zzz%'` (no row reaches `ERR`), and `GROUP BY path HAVING ERR AND path
+LIKE 'zzz%'` (moved terms are not offered).
+
+Rule: a term is offered to a scan only when no term before it can
+raise. Because every shape a scan accepts cannot raise, this is the
+same as offering exactly the terms before the first term that can raise
+and none after it. A term that can raise is one holding, anywhere in
+its tree, a `LIKE` whose `ESCAPE` is not a one-character text literal
+or `NULL`, or a function call; a constant term does not count, because
+the guard decides it first. It is decided from the tree alone, not from
+rows or from what a term would do (`ERR OR 1` never runs `ERR` and
+still withholds, and `ESCAPE 1`, which does not raise, still
+withholds): a wrong "cannot raise" hides an error, a wrong "can raise"
+only costs a scan some work, and the rule has to be checkable from the
+shape without a copy of the evaluator. Terms to the right of a pushed
+term are not affected: a row the term drops would have stopped SQLite
+at that term. The cost is that `WHERE ERR AND path LIKE 'src/%'`
+blames every file; a query with no `ESCAPE` is unchanged.
+
+Alternatives. (1) Push a term only when every term to its left cannot
+raise, and (2) push only terms that precede every term that can raise,
+are one rule here, since a pushable term cannot raise. (3) Accept the
+difference and pin it with a test: rejected with the owner's choice
+above; the M5 fuzzer weights "a pushable term ANDed with a non-pushable
+one" (§4) and would find it on every run. (4) Evaluate the earlier
+terms on the dropped rows, to raise only if one would: it needs the
+rows, which are the work pushdown exists to avoid.
+
+Not covered. The terms offered are the terms the `Filter` holds, so a
+`WHERE` fold SQLite makes at parse time (`ERR AND path IN ()` is `0` to
+SQLite and raises in historian with `--no-pushdown`, #185, #191) is not
+touched. `WHERE ERR AND path IN ()` returns a result with pushdown today
+only because the scan is given `path IN ()`; after this change it
+raises with pushdown too, agreeing with `--no-pushdown` and still
+differing from SQLite until #185 lands. Moved `HAVING` terms stay out
+of pushdown (#141); #194 offers them under the same rule, after every
+`WHERE` term.
+
+Tests: `tests/differential/test_pushdown_errors.py` pins each query
+above to the oracle's outcome with and without pushdown;
+`tests/pushdown/test_blame_pushdown.py` asserts the blamed paths for
+each; `tests/test_optimizer.py` and `tests/test_walk.py` pin which
+terms are offered and which terms can raise.

@@ -860,6 +860,35 @@ def test_explain_two_terms_intersect_and_filter_keeps_everything(tiny_repo, caps
     )
 
 
+def test_explain_a_raiser_first_pushes_nothing(tiny_repo, capsys):
+    """#172: a term that can raise withholds every term after it."""
+    _ret, out, _err = _explain(
+        tiny_repo,
+        "SELECT count(*) FROM blame WHERE path LIKE 'a' ESCAPE 'ab' AND path LIKE 'src%'",
+        capsys,
+    )
+    assert out == (
+        "Project (count(*))\n"
+        "  Aggregate (group=[], aggs=[count(*)])\n"
+        "    Filter (path LIKE 'a' ESCAPE 'ab' AND path LIKE 'src%')\n"
+        "      BlameScan (pushed: none -> 2 of 2 paths)\n"
+    )
+
+
+def test_explain_a_raiser_last_keeps_the_pushed_term(tiny_repo, capsys):
+    _ret, out, _err = _explain(
+        tiny_repo,
+        "SELECT count(*) FROM blame WHERE path LIKE 'src%' AND path LIKE 'a' ESCAPE 'ab'",
+        capsys,
+    )
+    assert out == (
+        "Project (count(*))\n"
+        "  Aggregate (group=[], aggs=[count(*)])\n"
+        "    Filter (path LIKE 'src%' AND path LIKE 'a' ESCAPE 'ab')\n"
+        "      BlameScan (pushed: path LIKE 'src%' -> 1 of 2 paths)\n"
+    )
+
+
 def test_explain_in_list_counts_paths_not_elements(awkward_repo, capsys):
     _ret, out, _err = _explain(
         awkward_repo,

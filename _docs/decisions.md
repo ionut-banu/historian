@@ -4091,3 +4091,28 @@ a `GROUP BY` key, `+`, `=` and `IS NULL` over an empty `IN` had none
 at all (#117 pinned only the select list and `WHERE`). The spec's
 "`HAVING` terms that move below the aggregate" section says what
 `HAVING x IN ()` does.
+
+2026-12-26 - An integer-looking TEXT signed zero is REAL -0.0 against a REAL partner
+
+Issue #175: `'-0' * 1.0` is `-0.0` on SQLite 3.50.4 and historian
+returned `0.0`, because `_scan_number` returns the int `0` for the
+digit run `-0` and arithmetic then converts it with `float()`.
+SQLite's text coercion keeps both an integer `0` and the real
+`-0.0` that `sqlite3AtoF` produced, and `+ - * /` pick the integer
+when both operands are integers and the real otherwise. Re-measured
+on the pinned oracle against `main` after #134 (it did not change
+this: #134 fixed rounding, not the sign of zero): 22 shapes, with
+`uv run python tests/oracle.py` read through `float.hex()`. `-0.0`:
+`'-0' * 1.0`, `1.0 * '-0'`, `'-0' * 1.5`, `'-0' / 2.0`, `'-0' / 1.0`,
+`'-0' - 0.0`, `'-0' * 0.0`, `'-00' * 1.0`, `' -0 ' * 1.0`,
+`'-0abc' * 1.0`, `'-0' * '1.0'`, `'-0' + '-0.0'`, `'-0' * 1.0 * 1`.
+`0.0`: `'-0' * -1.0`, `'-0' * '-0.0'`, `'-0' * 1.0 * -1.0`,
+`'-0' + 0.0`, `'-0' % 1.5`, `'+0' * 1.0`, `'-0' - 1.0 + 1.0`.
+`0` INTEGER: `'-0' * 1`, `'-0' + 0`, `'-0' + '-0'`, `-'-0'`,
+`sum('-0')`. Historian already matched the ones with an exponent or
+a `.` in the zero (`'-0e0' * 1.0`, `'-0.' * 1.0`, `'-0.0' * 1`) and
+the large integer-looking runs, so the fix is the signed-zero case
+only. The owner's rule is Replicate. Rejected: scanning every
+integer-looking text to a pair (int, real) everywhere, which would
+touch comparison and affinity, where SQLite's behaviour is already
+matched and the pair differs only for a zero's sign.

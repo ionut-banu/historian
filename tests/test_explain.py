@@ -332,3 +332,29 @@ def test_explain_never_evaluates_the_guard():
 
 def test_no_constant_term_no_guard_line():
     assert not any("ConstantGuard" in line for line in _explain("SELECT path FROM blame WHERE line_no > 0 OR 1 = 0"))
+
+
+# --- A propagated expression constant (#179) -----------------------------------
+
+
+def test_an_expression_constant_prints_in_parentheses_in_the_columns_place():
+    """A literal constant prints as the value (#142); an expression one
+    prints as the expression in parentheses. The source keeps its
+    column."""
+    assert _where("NOT (line_no = 5 AND path LIKE 'a') AND line_no = 2 + 3") == (
+        "(NOT ((2 + 3) = 5 AND path LIKE 'a')) AND line_no = 2 + 3"
+    )
+
+
+def test_a_second_pass_constant_prints_the_pass_one_value_inside():
+    assert _where("NOT (line_no = 5 AND path LIKE 'a') AND path = '5' AND line_no = path + 0") == (
+        "(NOT (('5' + 0) = 5 AND '5' LIKE 'a')) AND path = '5' AND line_no = '5' + 0"
+    )
+
+
+def test_a_raising_constant_is_printed_and_never_evaluated():
+    """`_FakeSource.scan` raises if called, and the constant would raise if
+    evaluated: printing does neither, on the guard line too."""
+    lines = _explain("SELECT path FROM blame WHERE line_no = ('a' LIKE 'a' ESCAPE 'ab') AND line_no > 5")
+    assert lines[1] == "  ConstantGuard (('a' LIKE 'a' ESCAPE 'ab') > 5)"
+    assert lines[2] == "    Filter (('a' LIKE 'a' ESCAPE 'ab') > 5 AND line_no = ('a' LIKE 'a' ESCAPE 'ab'))"

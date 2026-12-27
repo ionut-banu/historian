@@ -48,6 +48,14 @@ engines, so no conjunct is left with no column. What remains is a
 conjunct that does become constant - `WHERE ERR AND line_no = 1 AND
 line_no = 2`, or `line_no > 5 AND line_no = 5` - which both engines
 decide before any row (#171); its family is #180's.
+
+Two more placements over the same leaves cover #179: `propagated_expr`
+is `WHERE NOT (<formula>) AND line_no = 2 + 3` (a source whose constant
+is an expression), and `propagated_second` is `WHERE NOT (<formula>) AND
+author_name = '5' AND line_no = author_name + 0` (`line_no` becomes
+constant in the second pass of the rewrite; no leaf reads `author_name`,
+so the second pass runs for every formula). The contradiction family
+stays #180's.
 """
 
 from __future__ import annotations
@@ -449,11 +457,25 @@ _HAVING_MIXED_GROUPS = [
 ]
 
 
+#: The three `propagated` placements (#142, #179), all over
+#: `PROPAGATED_LEAVES`: `propagated` is the literal source `line_no = 5`;
+#: `propagated_expr` an expression source, `line_no = 2 + 3`;
+#: `propagated_second` takes `line_no` from a later pass - `author_name =
+#: '5' AND line_no = author_name + 0` (no leaf reads `author_name`, so
+#: only `line_no` and `path` are replaced, and the second pass runs for
+#: every formula). The contradiction family stays #180's.
+_PROPAGATED_SUFFIXES = {
+    "propagated": "line_no = 5",
+    "propagated_expr": "line_no = 2 + 3",
+    "propagated_second": "author_name = '5' AND line_no = author_name + 0",
+}
+
 _PROPAGATED_GROUPS = [
     pytest.param(
-        [f"SELECT path, line_no FROM blame WHERE NOT ({_sql(f, PROPAGATED_LEAVES)}) AND line_no = 5" for f in formulas],
-        id=f"propagated-{name}",
+        [f"SELECT path, line_no FROM blame WHERE NOT ({_sql(f, PROPAGATED_LEAVES)}) AND {suffix}" for f in formulas],
+        id=f"{placement}-{name}",
     )
+    for placement, suffix in _PROPAGATED_SUFFIXES.items()
     for name, formulas in _formula_groups(_SWEEP_OPERATORS, alphabet="QDGLTNE")
 ]
 
@@ -566,12 +588,16 @@ def test_sweep_size():
 
 
 def test_propagated_sweep_size():
-    """`propagated` (#142): seven leaves - 14 + 784 + 10,976 formulas up
-    to two operators (leaf NOTs up to one operator), in 1 + 4 + 32
-    groups, and 5 * 8 * 8 * 7**4 = 768,320 more in 320 groups at three."""
+    """`propagated`, `propagated_expr` and `propagated_second` (#142,
+    #179): seven leaves - 14 + 784 + 10,976 formulas up to two operators
+    (leaf NOTs up to one operator), in 1 + 4 + 32 groups, and 5 * 8 * 8 *
+    7**4 = 768,320 more in 320 groups at three, for each of the three."""
+    placements = len(_PROPAGATED_SUFFIXES)
+    assert placements == 3
     sizes = {2: (1 + 4 + 32, 14 + 784 + 10976), 3: (1 + 4 + 32 + 320, 14 + 784 + 10976 + 768320)}
     if _SWEEP_OPERATORS in sizes:
         groups, queries = sizes[_SWEEP_OPERATORS]
+        groups, queries = groups * placements, queries * placements
         assert len(_PROPAGATED_GROUPS) == groups
         assert sum(len(param.values[0]) for param in _PROPAGATED_GROUPS) == queries
 

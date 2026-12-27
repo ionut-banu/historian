@@ -1615,6 +1615,39 @@ def _coerce_arithmetic_text(text: str) -> int | float:
     return scanned[0] if scanned is not None else 0
 
 
+def _is_negative_zero_text(value: Value) -> bool:
+    """Whether `value` is TEXT whose leading number is an
+    integer-looking zero with a minus sign - `'-0'`, `'-00'`,
+    `' -0 '`, `'-0abc'` (issue #175). Such an operand is the INTEGER
+    `0` (`arithmetic_operand` is unchanged) but SQLite reads it as the
+    REAL `-0.0` when its arithmetic partner is REAL. Text with a `.` or
+    an exponent (`'-0.0'`, `'-0e0'`) is already the float `-0.0` from
+    the scan and is not this case; `'-abc'` has no number at all."""
+    if not isinstance(value, str):
+        return False
+    scanned = _scan_number(value, 0)
+    if scanned is None or not isinstance(scanned[0], int) or scanned[0] != 0:
+        return False
+    i = 0
+    while i < len(value) and value[i] in _NUMERIC_WHITESPACE:
+        i += 1
+    return value[i] == "-"
+
+
+def _arithmetic_operands(left: Value, right: Value) -> tuple[int | float, int | float]:
+    """Both operands of `+ - * /` as numbers. A signed-zero integer
+    text (`_is_negative_zero_text`) becomes `-0.0` when the other
+    operand's number is a float - a REAL value or text that scans to
+    REAL - and stays the `int` `0` otherwise (issue #175)."""
+    left_num = arithmetic_operand(left)
+    right_num = arithmetic_operand(right)
+    if isinstance(right_num, float) and _is_negative_zero_text(left):
+        left_num = -0.0
+    if isinstance(left_num, float) and _is_negative_zero_text(right):
+        right_num = -0.0
+    return left_num, right_num
+
+
 def arithmetic_operand(value: Value) -> int | float:
     """A `Value` as an arithmetic operand: a number passes through
     unchanged, text goes through the leading-prefix coercion above.
@@ -1821,6 +1854,10 @@ def _arithmetic(op: Operator, left: Value, right: Value) -> Value:
     afterward the way the `Inf - Inf` family can (`_docs/spec.md`
     §3's own NaN note; `_docs/decisions.md`, 2026-08-31).
 
+    Operands come from `_arithmetic_operands`, which turns a
+    signed-zero integer text (`'-0'`) into `-0.0` against a REAL
+    partner (issue #175).
+
     `%` (issue #75) is its own branch, not a variant of `DIV`'s, and
     runs before `arithmetic_operand` is called: `_modulo_operand` reads
     each operand's `int` and its REAL-or-not class separately - for
@@ -1842,8 +1879,7 @@ def _arithmetic(op: Operator, left: Value, right: Value) -> Value:
             return None
         remainder = left_int - _truncating_int_div(left_int, right_int) * right_int
         return _mod_result(remainder, left_is_real or right_is_real)
-    left_num = arithmetic_operand(left)
-    right_num = arithmetic_operand(right)
+    left_num, right_num = _arithmetic_operands(left, right)
     if op is Operator.DIV:
         if right_num == 0:
             return None

@@ -3507,3 +3507,80 @@ def test_deep_and_chain_with_a_false_literal_at_the_bottom_simplifies_without_re
     for _ in range(_DEEP):
         expr = And(left=call, right=expr, position=_POS)
     assert _at_depth(700, lambda: evaluate_condition(Not(expr, _POS), _ROW, _SCHEMA)) is True
+
+
+# --- Signed-zero integer text against a REAL partner (issue #175) --------
+#
+# oracle: `'-0' * 1.0` is -0.0, `'-0' * 1` is 0 (INTEGER). The operand is
+# still the integer 0 everywhere else (`%`, unary minus, sum/avg).
+
+
+def _eval_arith(op, left, right):
+    from historian.exec.expression import evaluate
+
+    return evaluate(_bin(op, _lit(left), _lit(right)), _ROW, _SCHEMA)
+
+
+_NEG_ZERO_TEXTS = ["-0", "-00", " -0 ", "-0abc"]
+
+
+@pytest.mark.parametrize("text", _NEG_ZERO_TEXTS)
+@pytest.mark.parametrize(
+    ("op", "partner", "expected"),
+    [
+        (Operator.ADD, 0.0, "0x0.0p+0"),
+        (Operator.ADD, -0.0, "-0x0.0p+0"),
+        (Operator.SUB, 0.0, "-0x0.0p+0"),
+        (Operator.SUB, -0.0, "0x0.0p+0"),
+        (Operator.MUL, 1.0, "-0x0.0p+0"),
+        (Operator.MUL, -1.0, "0x0.0p+0"),
+        (Operator.DIV, 2.0, "-0x0.0p+0"),
+        (Operator.DIV, -2.0, "0x0.0p+0"),
+        (Operator.ADD, "0.0", "0x0.0p+0"),
+        (Operator.ADD, "-0.0", "-0x0.0p+0"),
+        (Operator.MUL, "1.0", "-0x0.0p+0"),
+    ],
+)
+def test_signed_zero_text_is_negative_real_zero_against_a_float_partner(text, op, partner, expected):
+    result = _eval_arith(op, text, partner)
+    assert type(result) is float
+    assert result.hex() == expected
+    flipped = _eval_arith(op, partner, text) if op in (Operator.ADD, Operator.MUL) else result
+    assert type(flipped) is float
+    assert flipped.hex() == expected
+
+
+@pytest.mark.parametrize("text", _NEG_ZERO_TEXTS)
+@pytest.mark.parametrize(
+    ("op", "expected"),
+    [(Operator.ADD, 1), (Operator.SUB, -1), (Operator.MUL, 0), (Operator.DIV, 0)],
+)
+def test_signed_zero_text_stays_integer_against_integer_partner(text, op, expected):
+    result = _eval_arith(op, text, 1)
+    assert type(result) is int
+    assert result == expected
+
+
+def test_signed_zero_text_against_signed_zero_text_is_integer():
+    assert _eval_arith(Operator.ADD, "-0", "-0") == 0
+    assert type(_eval_arith(Operator.MUL, "-0", "-0")) is int
+
+
+def test_signed_zero_text_division_by_it_is_still_null():
+    assert _eval_arith(Operator.DIV, "1.0", "-0") is None
+    assert _eval_arith(Operator.DIV, 1.0, "-0") is None
+
+
+def test_signed_zero_text_other_users_still_see_the_integer():
+    from historian.exec.expression import _modulo_text_operand, arithmetic_operand, evaluate
+
+    value = arithmetic_operand("-0")
+    assert type(value) is int and value == 0
+    assert _modulo_text_operand("-0") == (0, False)
+    assert type(_eval_arith(Operator.MOD, "-0", 1.5)) is float
+    assert _eval_arith(Operator.MOD, "-0", 1.5).hex() == "0x0.0p+0"
+    negated = evaluate(_unary(UnaryOperator.NEG, _lit("-0")), _ROW, _SCHEMA)
+    assert type(negated) is int and negated == 0
+    for text in ("5", "-0.0", "-0e0"):
+        assert arithmetic_operand(text) == float(text) or text == "5"
+    assert type(_eval_arith(Operator.MUL, "5", 1.0)) is float

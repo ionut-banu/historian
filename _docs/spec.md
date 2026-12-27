@@ -547,6 +547,26 @@ is a node, so it breaks the fold. `INTEGER` negation is unaffected.
 
 See `_docs/decisions.md`, 2026-09-29, issue #110.
 
+A TEXT operand whose number is an integer-looking signed zero keeps
+that sign when its arithmetic partner is `REAL`. SQLite converts such
+text to both an integer `0` and a real `-0.0`; `+ - * /` use the
+integer when both operands are integers and the real otherwise, so
+`'-0'` is `-0.0` against a `REAL` partner and the `INTEGER` `0`
+against an integer one. "Integer-looking" is `_scan_number`'s plain
+digit run, so `'-00'`, `' -0 '` and a prefix such as `'-0abc'` count,
+and `'+0'` and `'0'` (no minus) do not. The partner is `REAL` when it
+is a `REAL` value, a computed `REAL`, or TEXT that scans to `REAL`
+(`'1.0'`, `'-0.0'`). `%`, unary minus and `sum` read the integer.
+
+```
+'-0' * 1.0   '-0' / 2.0   '-0' - 0.0   '-0' + '-0.0'   -0.0   REAL
+'-0' * -1.0  '-0' * '-0.0'  '-0' * 1.0 * -1.0          0.0    REAL
+'-0' + 0.0   '-0' % 1.5   '+0' * 1.0                    0.0    REAL
+'-0' * 1     '-0' + 0     -'-0'   sum('-0')            0      INTEGER
+```
+
+See `_docs/decisions.md`, 2026-12-26, issue #175.
+
 Aggregate edge cases, which differential tests will find immediately:
 
 | case | result |

@@ -4116,3 +4116,128 @@ only. The owner's rule is Replicate. Rejected: scanning every
 integer-looking text to a pair (int, real) everywhere, which would
 touch comparison and affinity, where SQLite's behaviour is already
 matched and the pair differs only for a zero's sign.
+
+2026-12-27 - WHERE propagation takes a constant expression as a source and repeats until nothing changes
+
+Issue #179, split from #142. The owner's rule is Replicate and it
+covers this issue as it covered #142 (the 2026-10-07 entry). That entry
+took `K` to be a literal or a unary `+`/`-` chain over a numeric
+literal and ran one pass, and left two things to #179, which this
+entry settles; it narrows what the 2026-10-07 and 2026-10-09 (#171)
+entries list as left of the #51 accepted difference to the parse-time
+folds that decide what is a source (#191, #185).
+
+Measured on the pinned oracle (Python `sqlite3` 3.50.4, `tests/
+oracle.py` for single queries, a probe over the harness's `tiny` table
+for the rest) against `main` at `19b8e42`, with a guard such as `NOT
+(line_no = 7 AND ERRA)` that raises only when its column is replaced,
+`ERRE` the same over `author_email` where a chain must keep `author_name`
+free, and each query also run over an empty table:
+
+- Any column-free expression is a source: `line_no = 2 + 3`, `5 + 0`,
+  `5 * 1`, `10 - 5`, `10 / 2`, `15 % 10`, `(2 + 3)`, `2.5 * 2`, `'5' +
+  0`, `'5' || ''`, `(1 < 2) + 6`, `(1 AND 1) + 6`, `6 + (3 BETWEEN 1
+  AND 5)`, `6 + ('a' LIKE 'A')`, `7 + NULL`, `1 / 0`, `+'5'`, `-'5'`,
+  `- -'5'`, `-NULL`, `+NULL`, on either side (`2 + 3 = line_no`) and
+  as a one-element `IN` (`line_no IN (2 + 3)`), for INTEGER, TEXT and
+  REAL columns (`path = 'zz' || 'z'`, `line = 3 + 4`, `r = 3 + 4`). The
+  value is converted by the column's affinity as for a literal: `line_no
+  = 7.0 * 1`, `'7' || ''`, `' ' || '7'` and `'3.5' + 3.5` store `7`, `'x'
+  || '7'` stays text. #142's `FixedColumnRef` already holds an
+  affinity-converted value; its constant is now an expression, which
+  also makes `+'5'`, `-NULL` and the like sources that #142 listed as
+  not. Which source is used is unchanged: the last for a column, the
+  earlier one rewritten (`line_no = 3 + 4 AND line_no = 8` uses `8`).
+  Not sources, as before: `IS`, `<>`, `BETWEEN`, `>=`/`<=` pairs, `NOT
+  IN`, two-element `IN`, `+line_no = 3 + 4` (agrees), `3 + 4 =
+  +line_no`, `line_no = line_no + 7`, a source under `OR` or `NOT`.
+- A constant that raises is carried. `line_no = ('a' LIKE 'a' ESCAPE
+  'ab')` raises per row (the source term has a column) and nothing on
+  an empty table; with `AND line_no > 5` it raises on an empty table
+  too, because `line_no > 5` becomes the column-free `CONSTERR > 5`,
+  a #171 constant term, and `line_no = CONSTERR AND 0 AND line_no >
+  5` returns no rows because `0` ends the guard first. Evaluating the
+  constant while planning would raise on queries SQLite runs, so the
+  constant is evaluated where the replaced column is read.
+- The second pass. After `path = 'q'`, a term `line = E` is a source
+  when `E` holds the replaced `path` as an operand of anything:
+  `path || ''`, `+path`, `-path` (`NOT (line_no = -5 AND ERRA) AND
+  path = '5' AND line_no = -path` raises), `path + 0`, `path * 1`,
+  `path + 1 - 1`, `(path) + 0`, `(path = '8')`, `(path IS NULL)`,
+  `(path LIKE 'x')`, `(path IN ('8'))`, `(path BETWEEN '8' AND '9')`,
+  `path || path`, `0 + path`, `path || ''` on the left; not when `E`
+  is the bare replaced column in any parentheses (`line = path`,
+  `line = ((path))`, `path = line`, `+line = path`). A one-element `IN`
+  is a source with a `K` that never held a column (`IN (5)`, `IN (2
+  + 3)`, `IN (+7)`, `IN ((7))`) and is not with one that did (`line IN
+  (path)`, `(path || '')`, `(+path)`, `(path + 0)`): `IN (K)` is not
+  simply `= K` once a pass has replaced something. The term order does
+  not matter (`line = path || '' AND path = 'q'`), nested `AND`s and
+  parentheses flatten, `K = X` works, and a chain of four terms
+  (`line_no = line + 0 AND line = path + 0 AND path = author_name + 0
+  AND author_name = '1'`) raises, so the loop is `while a pass
+  replaced something`, with no fixed count. The replaced column holds
+  its converted value into the next pass: `line_no = '05' AND line =
+  line_no || ''` gives `'5'` (a guard `line = '05'` does not raise),
+  `line_no = 5.0` gives `'5'`, `line_no = ' 5' AND line = line_no + 0`
+  gives `'5'`, `path = 5.0 AND line_no = path + 0` gives `5`, and over
+  `t (s TEXT, i INTEGER, r REAL)` `i = '7' AND r = i + 0` gives `7.0`,
+  `r = 3 + 4 AND i = +r` gives `7`. A three-source chain that ends in a
+  `line_no` source turns a guard that raised per row into one that
+  does not: `NOT (line_no = 1 AND ERRA) AND path = 'q' AND line = path
+  || '' AND line_no = line || '1'` returns no rows in SQLite and
+  raised in historian.
+- A rewritten term with no column left is a #171 constant term, so a
+  guard whose every column is replaced raises on an empty table:
+  `NOT (line_no = 5 AND ERRA) AND author_name = '2' AND line_no =
+  author_name + 3` raises over zero rows (both columns replaced), and
+  `ERR AND path = 'zzz' || '' AND 1 IN ()` raises, where the
+  literal-source form already agreed.
+- Left alone, measured: `HAVING` is not a source and not rewritten;
+  the select list, `GROUP BY`, `ORDER BY` and aggregate arguments keep
+  the column; rows never change. `--no-pushdown` is the same: the
+  rewrite is in `plan()`.
+- Not this issue: `WHERE ERR AND (0 AND path = 'x')` is no rows in
+  SQLite (the `AND 0` is folded at parse time, so `path = 'x'` is not
+  a source) and raises in historian: #191, with `ERR AND 1 IN ()` and
+  #185. `line_no == 2 + 3`, a table alias and `line_no = NOT 0` are
+  parse errors in historian that SQLite accepts (#6, #6, #187); none
+  is a propagation question.
+
+Decision. (1) The constant of a source is any bound expression with no
+column reference (the planner already has `is_constant_term`'s
+notion; a `FixedColumnRef` inside it is not a column). (2) Each pass
+collects its sources from the terms as they stand, last per column,
+replaces every other occurrence in every other term, and repeats on the
+result until a pass replaces nothing; a bare replaced column is not a
+constant and a one-element `IN` over a replaced column is not a
+source. (3) A replacement carries the constant and the column's
+affinity and is evaluated where it is read, never while planning:
+`FixedColumnRef` gets the expression, and `--explain` prints it, in
+parentheses, without evaluating it. (4) The rewritten terms are the
+ones negotiated with the scan, as #142 decided, so `path LIKE 'src/%'
+AND path = 'src/' || 'utils.py'` stops pushing the `LIKE` (1 of 2
+paths blamed becomes 2 of 2, 2 git invocations become 3). Folding a
+constant that does not raise into a literal for the scan restores it
+and does better for `WHERE path = 'a' || 'b'`: #199, not here.
+
+Alternatives. (a) Evaluate the constant at plan time and store the
+value, as #142 does for a literal: rejected, a constant that raises
+would raise while planning or be swallowed, and neither is SQLite's.
+(b) Treat the bare replaced column as a constant: rejected, measured
+(`line = path` and `line = (path)` do not raise). (c) Stop after two
+passes: rejected, a four-term chain raises. (d) Accept the divergence
+for sources that need a second pass: rejected, the rule is Replicate.
+
+Tests. `tests/differential/test_where_propagation_expressions.py` pins
+every shape above to the oracle's outcome (rows or the `ESCAPE` error)
+over `tiny` through an in-memory factory with no capabilities (a
+literal `path` source is pushed by the real `BlameScan` and hides the
+error, #172), over an empty table, with pushdown and without, and
+over `t (s TEXT, i INTEGER, r REAL)`; planner unit
+tests over a fake source pin the rewritten tree and the pass count;
+two sweep placements, `propagated_expr` (`WHERE NOT (<formula>) AND
+line_no = 2 + 3`) and `propagated_second` (`WHERE NOT (<formula>) AND
+author_name = '5' AND line_no = author_name + 0`, over the same leaves,
+none of which reads `author_name`), agree with SQLite. `line_no = NOT
+0` and `1 + NOT 0` are #187's grammar gap, `==` is #6.

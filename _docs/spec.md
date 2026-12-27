@@ -745,13 +745,17 @@ raises in both engines. The rule, measured against the oracle
   parentheses, left to right, as `HAVING` is above. A term is a
   *source* when it is `X = K`, `K = X` or `X IN (K)` with exactly one
   element (SQLite reads that as `X = K`), where `X` is a column
-  reference, bare or qualified, and `K` is a literal (`NULL` included)
-  or a chain of unary `+`/`-` over a numeric literal, any parentheses
-  on either. Nothing else is a source: not `IS`, `<>`, `BETWEEN`,
+  reference, bare or qualified, any parentheses, and `K` is a
+  *constant*: an expression with no column reference, in any
+  parentheses - a literal (`NULL` included), a unary `+`/`-` chain
+  over any literal (`+'5'`, `-NULL`), or any arithmetic, `||`,
+  comparison, `AND`/`OR`/`NOT`, `IS`, `IN`, `BETWEEN` or `LIKE` over
+  constants (`line_no = 2 + 3`, `path = 'zz' || 'z'`, `line_no = 1 /
+  0`, `line_no = (1 < 2) + 6`). A constant that raises is one as well
+  (below). Nothing else is a source: not `IS`, `<>`, `BETWEEN`,
   `LIKE`, `NOT IN`, a two-element `IN`, `+X = K`, `X + 0 = K`, `X =
-  X`, and not a source under `NOT`, under `OR`, or anywhere below the
-  top-level `AND`s. A `K` that is any other constant expression
-  (`line_no = 2 + 3`) is not handled yet (#179).
+  X`, `X = X + 7`, and not a source under `NOT`, under `OR`, or
+  anywhere below the top-level `AND`s.
 - Of two sources for one column, the *last* is used; the earlier one is
   rewritten like any other term. Sources for different columns are all
   used.
@@ -777,10 +781,49 @@ raises in both engines. The rule, measured against the oracle
 - A comparison whose collation is not `BINARY` is not a source in
   SQLite. v1 has no `COLLATE` and every column is `BINARY`, so there is
   no such case yet.
+- **The pass repeats.** SQLite runs the rewrite again on its own
+  result until a pass changes nothing, so a term that became `column =
+  constant` is a source for the next pass (`propagateConstants` loops
+  while a pass replaced something). In a later pass a column an
+  earlier pass replaced counts as part of a constant when it is
+  an operand of a larger expression: after `path = 'q'`, each of
+  `line = path || ''`, `line = +path`, `line = -path`, `line = path +
+  0`, `line = (path = '8')`, `line = (path) + 0`, `path || '' = line`
+  and `line = path || path` is a source. The bare replaced column is
+  not, however parenthesized: `line = path`, `line = (path)`, `path =
+  line` and `+line = path` (the column side is wrapped) are not, and
+  neither is a one-element `IN` whose element holds a replaced
+  column, bare or not (`line IN (path)`, `line IN (path || '')`, `line
+  IN (+path)`): only `IN (K)` with a `K` that never held a column is.
+  The order of the terms does not matter (`line = path || '' AND path
+  = 'q'`), and passes chain without limit (`line_no = line + 0 AND
+  line = path + 0 AND path = author_name + 0 AND author_name = '1'`).
+  A replaced column holds its converted value, so `line_no = ' 5' AND
+  line = line_no + 0` gives the TEXT column `line` the constant `5 +
+  0`, converted to `'5'`. Within one pass the last source for a column
+  is used, as above.
+- **A constant is carried, not evaluated, when the term is
+  rewritten.** It is evaluated where the replaced column would have
+  been read, so a constant that raises raises there and nowhere else:
+  never while planning, never on a query that does not reach it. The
+  source term itself keeps its column, so it is a per-row term and
+  raises per row; a rewritten term with no column left is decided once
+  before any row (next section), so `line_no = ('a' LIKE 'a' ESCAPE
+  'ab') AND line_no > 5` raises even over an empty table, and
+  `line_no = ('a' LIKE 'a' ESCAPE 'ab')` alone does not.
+- SQLite's parse-time folds (`ERR AND (0 AND path = 'x')`: the `AND 0`
+  is gone before propagation, so `path = 'x'` is no source) decide
+  what is a source before any of this; they are not handled here
+  (#191).
 
 The planner does this, not the optimizer, so `--no-pushdown` rewrites
 the same terms; the `WHERE` `Filter` holds the rewritten terms, and a
-`WHERE` with no source is left exactly as bound. A term the rewrite
+`WHERE` with no source is left exactly as bound. A source whose
+constant is an expression is offered to the scan as the `Filter` holds
+it, and no scan accepts it, so `path LIKE 'src/%' AND path = 'src/' ||
+'utils.py'` pushes nothing, where it pushed the `LIKE` before the
+expression was a source; folding such a constant to a literal for the
+scan is #199. A term the rewrite
 leaves with no column reference (`line_no > 5` beside `line_no = 5`
 is `5 > 5`) is a constant term like any other and is decided once,
 before any row (next section): `WHERE path LIKE 'a' ESCAPE 'ab' AND
@@ -1439,8 +1482,10 @@ Project (author_name, count(*))
 A query with a `WHERE` term that reads no column (§3) has one more
 line, `ConstantGuard (<terms>)`, between the operators it sits
 between: its terms joined by ` AND `, spelled as the `Filter` line
-spells them, a propagated constant printed as its value. `--explain`
-never evaluates it. For `SELECT path FROM blame WHERE path = 'a' AND
+spells them, a propagated constant printed as its value - or, when
+the constant is an expression, as that expression in parentheses
+(`NOT ((2 + 3) = 5 AND ...)`): `--explain` never evaluates it, and
+evaluating a constant can raise. For `SELECT path FROM blame WHERE path = 'a' AND
 1 = 0`:
 
 ```

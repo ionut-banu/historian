@@ -277,6 +277,7 @@ class _Step(Enum):
     FINISH_BETWEEN = auto()
     BETWEEN_AFTER_LOW = auto()
     FINISH_BETWEEN_HIGH = auto()
+    FINISH_FIXED = auto()
 
 
 class _Context(Enum):
@@ -581,6 +582,8 @@ def _run(expr: Expr, row: Row, schema: Schema, context: _Context) -> Value | Boo
                 work.append((_Step.FINISH_BETWEEN_HIGH, node, context, 0))
                 work.append((_Step.EVAL, node.high, _Context.VALUE, 0))
                 work.append((_Step.EVAL, node.operand, _Context.VALUE, 0))
+        elif step is _Step.FINISH_FIXED:
+            results.append(_finish_fixed(node, results.pop(), schema))
         elif step is _Step.FINISH_BETWEEN_HIGH:
             high = results.pop()
             operand = results.pop()
@@ -591,6 +594,14 @@ def _run(expr: Expr, row: Row, schema: Schema, context: _Context) -> Value | Boo
             raise AssertionError(f"exec/expression.py: unhandled evaluation step {step}")
     (result,) = results
     return result
+
+
+def _finish_fixed(node: Expr, result: Value | Bool3, schema: Schema) -> Value:
+    """A `FixedColumnRef`'s carried constant (#179), evaluated: its value
+    as the column would store it (`apply_column_affinity`, the same
+    conversion the planner applies to a literal constant)."""
+    assert isinstance(node, FixedColumnRef)
+    return apply_column_affinity(coerce_to_value(result), schema.columns[node.offset].type)
 
 
 def _start(
@@ -615,8 +626,14 @@ def _start(
         return
     if isinstance(node, FixedColumnRef):
         # A column the planner replaced by a constant (#142): its value,
-        # never the row's cell.
-        results.append(node.value)
+        # never the row's cell. A carried constant expression (#179) is
+        # evaluated here, where the column is read, then converted by
+        # the column's affinity (`FINISH_FIXED`).
+        if node.constant is None:
+            results.append(node.value)
+            return
+        work.append((_Step.FINISH_FIXED, node, value, 0))
+        work.append((_Step.EVAL, node.constant, value, 0))
         return
     if isinstance(node, Star):
         # The binder expands every Star before this module ever sees a

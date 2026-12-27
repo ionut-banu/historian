@@ -1018,3 +1018,20 @@ def test_can_raise_on_deep_nesting():
     for _ in range(5000):
         node = Not(node, _POS)
     assert can_raise(node) is True
+
+
+# --- A carried constant is the one child of a FixedColumnRef (#179) -------------
+
+
+def test_a_fixed_column_ref_with_a_carried_constant_has_it_as_its_only_child():
+    constant = BinaryOp(op=Operator.ADD, left=Literal(value=2, position=_POS), right=Literal(value=3, position=_POS), position=_POS)
+    carried = walk.FixedColumnRef(offset=1, name="line_no", value=None, position=_POS, constant=constant)
+    literal = walk.FixedColumnRef(offset=1, name="line_no", value=5, position=_POS)
+    assert walk.children(carried) == (constant,)
+    assert walk.children(literal) == ()
+    other = Literal(value=9, position=_POS)
+    assert walk.with_children(carried, [other]).constant is other
+    assert walk.expr_shape_equal(carried, walk.with_children(carried, [constant]))
+    assert not walk.expr_shape_equal(carried, walk.with_children(carried, [other]))
+    assert not walk.expr_shape_equal(carried, literal)
+    assert walk.is_constant_term(BinaryOp(op=Operator.EQ, left=carried, right=Literal(value=5, position=_POS), position=_POS))

@@ -2254,7 +2254,7 @@ def test_a_bare_replaced_column_is_not_a_source_in_the_next_pass():
         f"SELECT path FROM widgets WHERE NOT (author_email = 'q' AND {_ERR}) AND path = 'q' AND author_email = path"
     )
     guard, _source, _bare = _where_terms(tree)
-    assert [ref.name for ref in _fixed_refs(guard)] == []
+    assert [ref.name for ref in _fixed_refs(guard) if ref.name == "author_email"] == []
 
 
 def test_the_passes_stop_when_nothing_changes(monkeypatch):
@@ -2308,6 +2308,6 @@ def test_a_constant_expression_5000_deep_plans_and_runs():
     guard = _bin(Op.EQ, _col("line_no"), _lit(1))
     where = And(left=guard, right=_bin(Op.EQ, _col("line_no"), constant), position=_POS)
     stmt = _stmt([_select_item(_col("path"))], where=where)
-    tree = plan(stmt, Path("/unused"), tables=_fake_tables(_FakeSource([("a.py", 1, None), ("b.py", 2, None)])))
+    tree = plan(stmt, Path("/unused"), tables=_fake_tables(_EstimatingSource([("a.py", 1, None), ("b.py", 2, None)])))
     assert list(tree.rows()) == [("a.py",)]
     format_plan(tree)

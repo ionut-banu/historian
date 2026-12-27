@@ -116,12 +116,22 @@ class FixedColumnRef(Expr):
     as on `BoundColumnRef`. Not a subclass of `BoundColumnRef`, so no
     code that reads a row by offset or recognises a column (a scan's
     `accepts()`, `GROUP BY` key typing) can mistake it for one.
+
+    `constant` (#179) is the column-free expression the source named,
+    carried unevaluated, because evaluating it can raise and the planner
+    must never raise: when it is not `None` the node evaluates `constant`
+    where it is read and converts the result by the column's affinity,
+    and `value` is unused (`None`). A literal source (a `Literal` or a
+    `+`/`-` chain over a numeric literal, which cannot raise) is
+    converted when planned, as #142 did: `constant` is `None` and
+    `value` holds the result. `constant` is the node's one child.
     """
 
     offset: int
     name: str
     value: Value
     position: Position
+    constant: Expr | None = None
 
 
 def children(expr: Expr) -> tuple[Expr, ...]:
@@ -130,7 +140,9 @@ def children(expr: Expr) -> tuple[Expr, ...]:
     left out when absent. Every walk visits children in this order,
     which is what keeps error order, short-circuit order and aggregate
     slot order what they are. A leaf has none."""
-    if isinstance(expr, (Literal, ColumnRef, BoundColumnRef, FixedColumnRef, Star)):
+    if isinstance(expr, FixedColumnRef):
+        return () if expr.constant is None else (expr.constant,)
+    if isinstance(expr, (Literal, ColumnRef, BoundColumnRef, Star)):
         return ()
     if isinstance(expr, FunctionCall):
         return expr.args
@@ -153,7 +165,13 @@ def with_children(expr: Expr, new_children: Sequence[Expr]) -> Expr:
     """*expr* rebuilt via `dataclasses.replace` with *new_children* - one
     per entry of `children(expr)`, in the same order - in place of its
     own children. A leaf takes none and comes back as it is."""
-    if isinstance(expr, (Literal, ColumnRef, BoundColumnRef, FixedColumnRef, Star)):
+    if isinstance(expr, FixedColumnRef):
+        if expr.constant is None:
+            assert len(new_children) == 0
+            return expr
+        (constant,) = new_children
+        return dataclasses.replace(expr, constant=constant)
+    if isinstance(expr, (Literal, ColumnRef, BoundColumnRef, Star)):
         assert len(new_children) == 0
         return expr
     if isinstance(expr, FunctionCall):
@@ -501,10 +519,12 @@ def replace_conjuncts(expr: Expr, terms: Sequence[Expr]) -> Expr:
     return result
 
 
-def fix_columns(expr: Expr, fixed: dict[int, Value]) -> Expr:
+def fix_columns(expr: Expr, fixed: dict[int, Value], carried: dict[int, Expr] | None = None) -> Expr:
     """*expr* - already bound - with every `BoundColumnRef` whose offset
     is a key of *fixed* replaced by a `FixedColumnRef` holding that
-    key's value, at any depth, in every child slot (#142). The
+    key's value, and every one whose offset is a key of *carried* (#179)
+    by a `FixedColumnRef` carrying that key's constant expression
+    unevaluated, at any depth, in every child slot (#142). The
     reference keeps its name and position. A subtree with nothing to
     replace is returned as the same object, so *expr* itself comes back
     when nothing in it changes.
@@ -528,12 +548,7 @@ def fix_columns(expr: Expr, fixed: dict[int, Value]) -> Expr:
             results.append(node if unchanged else with_children(node, rebuilt))
             continue
         if isinstance(node, BoundColumnRef):
-            if node.offset in fixed:
-                results.append(
-                    FixedColumnRef(offset=node.offset, name=node.name, value=fixed[node.offset], position=node.position)
-                )
-            else:
-                results.append(node)
+            results.append(_fixed_ref(node, fixed, carried))
             continue
         if isinstance(node, ColumnRef):
             raise AssertionError("sql/walk.py: fix_columns needs a bound tree")
@@ -546,3 +561,16 @@ def fix_columns(expr: Expr, fixed: dict[int, Value]) -> Expr:
             pending.append((child, False))
     (result,) = results
     return result
+
+
+def _fixed_ref(node: BoundColumnRef, fixed: dict[int, Value], carried: dict[int, Expr] | None) -> Expr:
+    """*node* as `fix_columns` leaves it: a `FixedColumnRef` when its
+    offset is in *carried* (the constant, no value) or *fixed* (the
+    value), else *node* itself."""
+    if carried is not None and node.offset in carried:
+        return FixedColumnRef(
+            offset=node.offset, name=node.name, value=None, position=node.position, constant=carried[node.offset]
+        )
+    if node.offset in fixed:
+        return FixedColumnRef(offset=node.offset, name=node.name, value=fixed[node.offset], position=node.position)
+    return node

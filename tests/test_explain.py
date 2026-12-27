@@ -357,4 +357,4 @@ def test_a_raising_constant_is_printed_and_never_evaluated():
     evaluated: printing does neither, on the guard line too."""
     lines = _explain("SELECT path FROM blame WHERE line_no = ('a' LIKE 'a' ESCAPE 'ab') AND line_no > 5")
     assert lines[1] == "  ConstantGuard (('a' LIKE 'a' ESCAPE 'ab') > 5)"
-    assert lines[2] == "    Filter (('a' LIKE 'a' ESCAPE 'ab') > 5 AND line_no = ('a' LIKE 'a' ESCAPE 'ab'))"
+    assert lines[2] == "    Filter (line_no = ('a' LIKE 'a' ESCAPE 'ab') AND ('a' LIKE 'a' ESCAPE 'ab') > 5)"

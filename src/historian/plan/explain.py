@@ -171,7 +171,12 @@ def _format(expr: Expr, slots: tuple[Expr, ...] | None) -> str:
         elif isinstance(node, FixedColumnRef):
             # A column replaced by a propagated constant (#142) prints as
             # that constant, already converted by the column's affinity.
-            parts = [_literal_text(node.value)]
+            # A carried constant expression (#179) prints as the
+            # expression in parentheses and is never evaluated.
+            if node.constant is None:
+                parts = [_literal_text(node.value)]
+            else:
+                parts = ["(", (node.constant, 0, None, node_slots), ")"]
         elif isinstance(node, ColumnRef):
             parts = [node.name if node.table is None else f"{node.table}.{node.name}"]
         elif isinstance(node, Star):

@@ -4265,3 +4265,29 @@ Measured on the pinned oracle (Python `sqlite3` 3.50.4, `float.hex()` for REALs)
 Decision. (1) The rule is in spec §3 after the unary-minus table: the INTEGER minimum is exactly a `-` over an INTEGER-token literal whose digits read 9223372036854775808, through parentheses and unary `+`; no value test decides it. (2) The parser keeps the spelling in the tree, so the evaluator reads it there and the `value == 2**63` test goes away from `exec/expression.py`. How the tree records it is the engineer's choice under the constraints on the issue. (3) The 2026-09-01 "not completely" entry is superseded by this one, and the parser docstring line "int64-min is deliberately not special-cased" is rewritten. Hex and exponent spellings (`0x8000000000000000`, `9223372036854775808e0`) are #6's and are not lexed in v1.
 
 Alternatives. (a) Keep the value test and accept the `.0` spelling as a difference: rejected, the rule is Replicate and the answer is observable. (b) Fold the sign into `Literal(INT64_MIN)` in the parser: rejected, `ast.py` keeps `-5` as `UnaryOp(NEG, Literal(5))`, so this would be the only fold. (c) Decide in the evaluator from the token text: rejected, the evaluator never sees tokens.
+
+2026-12-28 - How the tree records the int64-minimum spelling (#181)
+
+Implements the entry above. `Literal` gains
+`int64_min_spelling: bool = False`, set by `_parse_primary` through
+`_is_int64_min_spelling` for an INTEGER token whose digits read
+exactly 9223372036854775808 (leading zeros allowed, which SQLite
+also folds: `-09223372036854775808` is the INTEGER). It is a field,
+not a node, so `-5` stays `UnaryOp(NEG, Literal(5))` and unary `+`
+and parentheses behave as before. `exec/expression.py` folds a `-`
+over a `Literal` (through `+`) to INT64_MIN only when the field is
+set; any other REAL literal under `-` takes the existing literal
+sign flip, which is how `-9223372036854775809` and
+`-9223372036854775808.0` become the REAL -2**63. `sql/walk.py`
+compares the field in `expr_shape_equal`, so `GROUP BY`/`ORDER BY`
+matching cannot treat the INTEGER spelling and a REAL as one
+expression.
+
+Measured on the oracle (3.50.4) for the two cases the groomed issue
+left open: `-9223372036854775808.0 || ''` is
+`'-9.22337203685478e+18'`, and `WHERE s = -9223372036854775808.0`
+over a TEXT column matches the row holding
+`'-9.22337203685478e+18'` while `s = -9223372036854775808` matches
+`'-9223372036854775808'` and `s = -9223372036854775809` matches
+`'-9.22337203685478e+18'`. Both are pinned in
+`tests/differential/test_int64_min_literal.py`.

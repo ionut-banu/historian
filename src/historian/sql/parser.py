@@ -381,8 +381,10 @@ def _int_literal_value(text: str) -> int | float:
     Python's own `int()` never overflows, so this only happens because
     the value is explicitly checked against the int64 bound and
     converted - see the module docstring and `_docs/decisions.md`,
-    2026-09-01. int64-min is deliberately not special-cased: see
-    `UnaryOp`'s docstring in `sql/ast.py`.
+    2026-09-01. The digits `9223372036854775808` become `2.0**63`
+    here, like `9223372036854775809`; what a `-` over them means is
+    decided from `_is_int64_min_spelling`, recorded on the `Literal`
+    (issue #181), never from this value.
 
     Past int64 the REAL comes from `historian.atof.text_to_real`,
     SQLite's own text-to-REAL algorithm, not `float()` (issue #134):
@@ -394,6 +396,13 @@ def _int_literal_value(text: str) -> int | float:
     if value > INT64_MAX:
         return text_to_real(text)
     return value
+
+
+def _is_int64_min_spelling(text: str) -> bool:
+    """Whether an `INTEGER` token's digit text reads exactly
+    9223372036854775808 - the one spelling under which `-` is the
+    INTEGER int64 minimum (issue #181). Leading zeros do not matter."""
+    return int(text) == INT64_MAX + 1
 
 
 # --- Expression tree height (issue #107) -----------------------------------
@@ -1187,7 +1196,11 @@ class _Parser:
         if token.type is TokenType.INTEGER:
             self._advance()
             value = _int_literal_value(token.text)
-            return Literal(value=value, position=token.position)
+            return Literal(
+                value=value,
+                position=token.position,
+                int64_min_spelling=_is_int64_min_spelling(token.text),
+            )
         if token.type is TokenType.REAL:
             self._advance()
             return Literal(value=text_to_real(token.text), position=token.position)

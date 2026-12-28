@@ -666,13 +666,10 @@ def _start(
         literal_operand = node.operand
         while isinstance(literal_operand, UnaryOp) and literal_operand.op is UnaryOperator.POS:
             literal_operand = literal_operand.operand
-        if (
-            isinstance(literal_operand, Literal)
-            and isinstance(literal_operand.value, float)
-            and literal_operand.value == _INT64_MIN_MAGNITUDE_AS_FLOAT
-        ):
-            # `-9223372036854775808` written in source - see
-            # `_finish_negate`'s docstring.
+        if isinstance(literal_operand, Literal) and literal_operand.int64_min_spelling:
+            # `-9223372036854775808` written in source, the INTEGER
+            # spelling the parser recorded - see `_finish_negate`'s
+            # docstring.
             results.append(INT64_MIN)
             return
         if isinstance(literal_operand, Literal) and isinstance(literal_operand.value, float):
@@ -1263,14 +1260,6 @@ def try_numeric_affinity(value: Value) -> Value:
     return number
 
 
-#: `2**63`, exactly representable as a double. The one value a bare
-#: `Literal` can hold that came from `sql/parser.py` overflowing an
-#: unsigned INTEGER-token digit sequence to REAL, per
-#: `_docs/decisions.md` (2026-09-01, "An INTEGER literal past int64 max
-#: becomes a float").
-_INT64_MIN_MAGNITUDE_AS_FLOAT = 9223372036854775808.0
-
-
 def _finish_negate(operand_result: Value | Bool3) -> Value:
     """Unary `-`, over its already-evaluated operand; unary `+` and the
     int64-minimum literal never get here - `evaluate()` handles both
@@ -1300,21 +1289,18 @@ def _finish_negate(operand_result: Value | Bool3) -> Value:
     `test_unary_plus_is_a_true_no_op` docstring for the exact queries
     run, and this issue's closing comment for the report.
 
-    A `UnaryOp(NEG, Literal(...))` whose literal is exactly
-    `2**63` (`9223372036854775808.0`) is `-9223372036854775808`
-    written directly in source, per `sql/parser.py`'s int64-overflow
-    rule - and real SQLite keeps that spelling as the exact `int64`
-    minimum rather than negating a `REAL`
-    (`_docs/decisions.md`, 2026-09-01). Special-cased structurally
-    here since it cannot be computed by the general path below without
-    losing precision once arithmetic is involved - see
-    `tests/test_expression.py`'s
-    `test_negated_int64_min_literal_arithmetic_stays_exact` for why
-    the general path is actually wrong, not just imprecise, and that
-    test group's own docstring for why this fix cannot be complete
-    (`sql/ast.py`'s `Literal` cannot distinguish this from an
-    explicitly `.0`-spelled REAL literal of the same value, and
-    `sql/ast.py` is out of scope for this issue).
+    A `UnaryOp(NEG, Literal(...))` whose literal has
+    `int64_min_spelling` set (the parser's record that it was written
+    as the INTEGER 9223372036854775808, `sql/ast.py`) is
+    `-9223372036854775808` written directly in source, and real SQLite
+    keeps that spelling as the exact `int64` minimum rather than
+    negating a `REAL` (`_docs/decisions.md`, 2026-09-01 and
+    2026-12-28). Special-cased structurally here since it cannot be
+    computed by the general path below without losing precision once
+    arithmetic is involved. No other literal gets it, whatever its
+    value: `9223372036854775808.0` and `9223372036854775809` are
+    `2.0**63` too and negate to the REAL, through the literal sign flip
+    in `_start`. The decision is never made from the float's value.
     """
     operand = coerce_to_value(operand_result)
     if operand is None:

@@ -254,8 +254,13 @@ def _same_node_fields(a: Expr, b: Expr) -> bool:
     if type(a) is not type(b):
         return False
     if isinstance(a, Literal):
-        # `1` and `1.0` are equal Python values but different literals.
-        return type(a.value) is type(b.value) and a.value == b.value
+        # `1` and `1.0` are equal Python values but different literals,
+        # and so are the INTEGER spelling of 2**63 and a REAL that is.
+        return (
+            type(a.value) is type(b.value)
+            and a.value == b.value
+            and a.int64_min_spelling == b.int64_min_spelling
+        )
     if isinstance(a, ColumnRef):
         return a.table == b.table and a.name == b.name
     if isinstance(a, BoundColumnRef):

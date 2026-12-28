@@ -829,7 +829,41 @@ is `5 > 5`) is a constant term like any other and is decided once,
 before any row (next section): `WHERE path LIKE 'a' ESCAPE 'ab' AND
 line_no = 1 AND line_no = 2` returns no rows, and `WHERE path = 'zzz'
 AND path LIKE 'a' ESCAPE 'ab'` raises even though no path is `'zzz'`.
-The full family of such contradictions is pinned by #180.
+
+There is no separate contradiction detector, only propagation followed
+by that rule, so the family is whatever propagation leaves with no
+column (#180; measured on the oracle, `ERR` for `path LIKE 'a' ESCAPE
+'ab'`, `tiny` and an empty table, with pushdown and without):
+
+- After `ERR AND line_no = 1 AND`, a term that becomes a constant
+  `FALSE` or `NULL` ends the query before any row, and `ERR` is
+  never evaluated: `line_no = 2`, `<> 1`, `IS NULL`, `IN (2, 3)`,
+  `BETWEEN 2 AND 3`, `> 1`, `NOT line_no = 1`, `(line_no = 2 OR
+  line_no = 3)`, `= 'x'` (a constant the INTEGER affinity cannot
+  convert stays text and is not equal to `1`). A `NULL` source does the
+  same: in `(ERR AND line_no = NULL) AND line_no >= 1` the second term
+  is `NULL >= 1`, a constant `NULL`.
+  Their order and nesting do not matter: `ERR AND line_no = 2 AND
+  line_no = 1`, `line_no = 1 AND line_no = 2 AND ERR`, `(line_no = 1
+  AND ERR) AND line_no = 2` and `ERR AND (line_no = 1 AND line_no = 2)`
+  all return no rows. Of the two sources, the last is used and the
+  earlier one is the term that becomes constant.
+- A term that becomes a constant `TRUE` decides nothing, and `ERR`
+  stays a per-row term: `line_no >= 1`, `= 1.0`, `= '1'` and a repeated
+  `line_no = 1` raise over `tiny` and return no rows over an empty
+  table.
+- No range reasoning: `ERR AND line_no > 5 AND line_no < 3` has no
+  source, so it raises over a row. Nor is an `AND` under `NOT` or
+  under `OR` a conjunct: `ERR AND NOT (line_no = 1 AND line_no = 2)`
+  and `ERR AND (line_no = 1 AND line_no = 2 OR line_no = 3)` raise.
+- A source on `path` rewrites `ERR` into a constant, which raises on
+  any input: `path = 'zzz' AND ERR` and `ERR AND path = 'zzz'` raise
+  whether or not a path is `'zzz'`, and pushing `path = 'zzz'` to the
+  scan does not change that, because the constant is decided before
+  the scan is read.
+- The result of a query ended this way is the result over zero rows:
+  `count(*)` is `0`, a `GROUP BY` gives no rows, `LIMIT 0` gives no
+  rows.
 
 ### `WHERE` terms with no column reference
 

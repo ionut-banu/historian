@@ -28,7 +28,8 @@ empty outcome too). The expectations of the pass-1 and second-pass
 shapes were measured on the pinned oracle (Python `sqlite3` 3.50.4) on
 current `main`, where historian returned no rows for every raising one.
 
-Out of scope here: the contradiction family (#180), which conjuncts are
+Out of scope here: the contradiction family (pinned in
+`test_contradiction_folding.py`, #180), which conjuncts are
 sources after SQLite's parse-time `AND 0` / `IN ()` folds (#191), and
 folding a constant expression to a literal for the scan (#199).
 """

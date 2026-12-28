@@ -47,7 +47,9 @@ through `ERR`, or else only comparisons that are per row in both
 engines, so no conjunct is left with no column. What remains is a
 conjunct that does become constant - `WHERE ERR AND line_no = 1 AND
 line_no = 2`, or `line_no > 5 AND line_no = 5` - which both engines
-decide before any row (#171); its family is #180's.
+decide before any row (#171); the `contradiction` placement below
+sweeps that family, and `test_contradiction_folding.py` pins it by hand
+(#180).
 
 Two more placements over the same leaves cover #179: `propagated_expr`
 is `WHERE NOT (<formula>) AND line_no = 2 + 3` (a source whose constant
@@ -55,7 +57,12 @@ is an expression), and `propagated_second` is `WHERE NOT (<formula>) AND
 author_name = '5' AND line_no = author_name + 0` (`line_no` becomes
 constant in the second pass of the rewrite; no leaf reads `author_name`,
 so the second pass runs for every formula). The contradiction family
-stays #180's.
+(#180) is the `contradiction` placement: `WHERE <formula>` over five
+leaves, `line_no = 1`, `line_no = 5`, `line_no = NULL`, `line_no < 2`
+and `ERR`, where a conjunct that is a `line_no` comparison becomes a
+source and another becomes a constant `FALSE` decided before any row
+(4,410 formulas up to two operators, 204,410 at three, each over `tiny`
+and, up to two operators, over an empty table).
 """
 
 from __future__ import annotations
@@ -72,6 +79,7 @@ from historian.exec.expression import EvalError
 from historian.tables.blame import BLAME_SCHEMA, BlameScan
 
 from differential.conftest import assert_rows_match, load_unfiltered, run_historian, scan_all_rows
+from differential.test_constant_guard import EMPTY_TABLES, empty_conn  # noqa: F401  (fixture)
 
 ESCAPE_MESSAGE = "ESCAPE expression must be a single character"
 
@@ -305,6 +313,12 @@ def test_condition_context_results_are_nonempty_where_expected(tiny_repo, tiny_c
 # integer literals `1` and `0` to the leaves, which SQLite simplifies a
 # condition `AND`/`OR` by: 7,500 formulas each up to two operators,
 # 414,720 more each at three. See `_LITERAL_PLACEMENTS`.
+#
+# The `contradiction` placement (#180) is `WHERE <formula>` over five
+# leaves - `line_no = 1`, `line_no = 5`, `line_no = NULL`, `line_no < 2`
+# and `ERR` - so propagation turns a conjunct into a constant term that
+# both engines decide before any row: 4,410 formulas up to two operators,
+# 200,000 more at three, over `tiny`, and the 4,410 over an empty table.
 
 _SWEEP_OPERATORS = int(os.environ.get("HISTORIAN_SWEEP_OPERATORS", "2"))
 
@@ -463,7 +477,7 @@ _HAVING_MIXED_GROUPS = [
 #: `propagated_second` takes `line_no` from a later pass - `author_name =
 #: '5' AND line_no = author_name + 0` (no leaf reads `author_name`, so
 #: only `line_no` and `path` are replaced, and the second pass runs for
-#: every formula). The contradiction family stays #180's.
+#: every formula). The contradiction family is `_CONTRADICTION_GROUPS`.
 _PROPAGATED_SUFFIXES = {
     "propagated": "line_no = 5",
     "propagated_expr": "line_no = 2 + 3",
@@ -499,6 +513,49 @@ _LITERAL_GROUPS = [
     for name, formulas in _formula_groups(_SWEEP_OPERATORS, alphabet="TFNE10")
     for placement in _LITERAL_PLACEMENTS
 ]
+
+
+#: The `contradiction` placement (#180): `WHERE <formula>` over five
+#: leaves. `A` and `B` are `line_no` equalities, so a conjunct of either
+#: is a source for constant propagation (#142) and any other `line_no`
+#: leaf, and a comparison with a different constant, becomes a constant
+#: term - `FALSE` for `ERR AND line_no = 1 AND line_no = 5` - decided
+#: before any row (#171). `N` is a NULL source, `L` a range, `E` `ERR`.
+CONTRADICTION_LEAVES = {
+    "A": "line_no = 1",
+    "B": "line_no = 5",
+    "N": "line_no = NULL",
+    "L": "line_no < 2",
+    "E": ERR,
+}
+
+
+def _contradiction_groups(max_operators: int) -> list:
+    return [
+        pytest.param(
+            [f"SELECT path, line_no FROM blame WHERE {_sql(f, CONTRADICTION_LEAVES)}" for f in formulas],
+            id=f"contradiction-{name}",
+        )
+        for name, formulas in _formula_groups(max_operators, alphabet="ABNLE")
+    ]
+
+
+_CONTRADICTION_GROUPS = _contradiction_groups(_SWEEP_OPERATORS)
+#: Over the empty table, up to two operators whatever the setting.
+_CONTRADICTION_EMPTY_GROUPS = _contradiction_groups(min(_SWEEP_OPERATORS, 2))
+
+
+def test_contradiction_sweep_size():
+    """10 + 400 + 4,000 formulas up to two operators (five leaves, leaf
+    NOTs up to one operator) in 1 + 4 + 32 groups, and 5 * 8 * 8 * 5**4
+    = 200,000 more in 320 groups at three."""
+    sizes = {2: (1 + 4 + 32, 10 + 400 + 4000), 3: (1 + 4 + 32 + 320, 10 + 400 + 4000 + 200000)}
+    if _SWEEP_OPERATORS in sizes:
+        groups, formulas = sizes[_SWEEP_OPERATORS]
+        assert len(_CONTRADICTION_GROUPS) == groups
+        assert sum(len(param.values[0]) for param in _CONTRADICTION_GROUPS) == formulas
+    assert len(_CONTRADICTION_EMPTY_GROUPS) == 1 + 4 + 32
+    assert sum(len(param.values[0]) for param in _CONTRADICTION_EMPTY_GROUPS) == 4410
 
 
 def _in_between_groups() -> list:
@@ -639,6 +696,26 @@ def test_literal_sweep_reaches_both_outcomes(tiny_repo, tiny_conn):
     assert _assert_same_outcome(tiny_conn, tiny_repo, raises) == "error"
     group_none = _LITERAL_PLACEMENTS["having_literal"](("AND", ("L", "E"), ("L", "0")))
     assert _assert_same_outcome(tiny_conn, tiny_repo, group_none) == "rows"
+
+
+@pytest.mark.parametrize("queries", _CONTRADICTION_GROUPS)
+def test_contradiction_sweep(tiny_repo, tiny_conn, cached_tables, queries):
+    _assert_all_agree(tiny_conn, tiny_repo, queries, cached_tables)
+
+
+@pytest.mark.parametrize("queries", _CONTRADICTION_EMPTY_GROUPS)
+def test_contradiction_sweep_on_an_empty_table(tiny_repo, empty_conn, queries):
+    _assert_all_agree(empty_conn, tiny_repo, queries, EMPTY_TABLES)
+
+
+def test_contradiction_sweep_reaches_both_outcomes(tiny_repo, tiny_conn):
+    """The placement is not one outcome: the contradiction ends `ERR`
+    before it runs, and without it `ERR` raises."""
+    ends = f"SELECT path, line_no FROM blame WHERE {ERR} AND line_no = 1 AND line_no = 5"
+    raises = f"SELECT path, line_no FROM blame WHERE {ERR} AND line_no = 1"
+    assert _assert_same_outcome(tiny_conn, tiny_repo, ends) == "rows"
+    assert tiny_conn.execute(ends).fetchall() == []
+    assert _assert_same_outcome(tiny_conn, tiny_repo, raises) == "error"
 
 
 @pytest.mark.parametrize("queries", _LITERAL_GROUPS)

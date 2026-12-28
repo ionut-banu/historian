@@ -308,7 +308,8 @@ PROPAGATED_CASES = [
     (f"{S} line_no LIKE 'a' ESCAPE 'ab' AND line_no = 99", ERROR),
     # `ERR` becomes the constant `'zzz' LIKE 'a' ESCAPE 'ab'`, decided
     # before the scan is read, so pushing `path = 'zzz'` (which blames
-    # nothing) cannot hide it. The full contradiction family is #180.
+    # nothing) cannot hide it. The full contradiction family is pinned in
+    # `test_contradiction_folding.py` (#180).
     (f"{S} path = 'zzz' AND {ERR}", ERROR),
     (f"{S} {ERR} AND path = 'zzz'", ERROR),
 ]

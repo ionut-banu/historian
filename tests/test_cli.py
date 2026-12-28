@@ -1420,3 +1420,33 @@ def test_help_lists_no_pushdown(capsys):
         cli.main(["--help"])
     assert excinfo.value.code == 0
     assert "--no-pushdown" in capsys.readouterr().out
+
+
+_EXPRESSION_QUERY = "SELECT path FROM blame WHERE NOT (line_no = 7 AND author_name LIKE 'a' ESCAPE 'ab') AND line_no = 3 + 4"
+
+
+def test_explain_prints_an_expression_constant_in_parentheses(tiny_repo, capsys):
+    """#179: the constant is printed, never evaluated."""
+    ret, out, _err = _explain(tiny_repo, _EXPRESSION_QUERY, capsys)
+    assert ret == 0
+    assert out == (
+        "Project (path)\n"
+        "  Filter ((NOT ((3 + 4) = 7 AND author_name LIKE 'a' ESCAPE 'ab')) AND line_no = 3 + 4)\n"
+        "    BlameScan (pushed: none -> 2 of 2 paths)\n"
+    )
+
+
+def test_explain_does_not_evaluate_a_raising_constant(tiny_repo, capsys):
+    ret, out, err = _explain(tiny_repo, "SELECT path FROM blame WHERE line_no = ('a' LIKE 'a' ESCAPE 'ab')", capsys)
+    assert ret == 0
+    assert err == ""
+    assert "('a' LIKE 'a' ESCAPE 'ab')" in out
+
+
+@pytest.mark.parametrize("flags", [(), ("--no-pushdown",)])
+def test_an_expression_constant_raises_with_and_without_pushdown(tiny_repo, capsys, flags):
+    """#179: the rewrite is in `plan()`, so `--no-pushdown` raises too."""
+    ret, out, err, _scans = _run(tiny_repo, _EXPRESSION_QUERY, capsys, *flags)
+    assert ret == 1
+    assert out == ""
+    assert err == "error: ESCAPE expression must be a single character\n"

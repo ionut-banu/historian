@@ -90,12 +90,13 @@ from historian.exec.operators import (
     SortKey,
 )
 from historian.schema import Schema
-from historian.sql.ast import And, BinaryOp, Expr, FunctionCall, In, Like, Literal, Operator as BinaryOperator, Or
+from historian.sql.ast import And, BinaryOp, ColumnRef, Expr, FunctionCall, In, Like, Literal, Operator as BinaryOperator, Or
 from historian.sql.ast import OrderDirection, Star, UnaryOp
 from historian.sql.binder import BoundColumnRef, BoundOrderByItem, BoundSelectItem, BoundSelectStatement
 from historian.sql.walk import (
     children,
     contains_aggregate,
+    FixedColumnRef,
     expr_shape_equal,
     fix_columns,
     is_aggregate_query,
@@ -452,88 +453,136 @@ def _move_having_terms(stmt: BoundSelectStatement) -> tuple[Expr | None, Expr | 
 #
 # A source is `X = K`, `K = X` or `X IN (K)` (one element, not negated,
 # which SQLite's parser turns into `X = K`), with `X` a bound column
-# and `K` a literal or a chain of unary `+`/`-` over a numeric literal.
-# A constant that is any other expression is #179. Of two sources for
+# and `K` a constant (#179): any expression with no column reference,
+# one that raises included. Of two sources for
 # one column SQLite keeps the last (`findConstInWhere` walks the `AND`
 # tree right side first and ignores a column it already has), and the
 # earlier one is rewritten like any other term. The source used keeps
 # its own column; nothing else in the `WHERE` does, at any depth.
 #
+# The pass repeats on its own result until nothing changes (#179): a
+# term that became `column = constant` is a source in the next pass. In
+# a later pass a replaced column (a `FixedColumnRef`) inside a larger
+# expression is part of a constant, but the bare replaced column is not
+# a `K` of `X = K`, and an `IN (K)` element must never have held a
+# column at all (`line IN (path || '')` is no source). Each changing
+# pass retires at least one column, so there are at most as many
+# changing passes as the table has columns.
+#
 # The replacement is a `FixedColumnRef` holding the constant converted
 # by the column's affinity (`apply_column_affinity`) - the value
-# SQLite's `OP_Affinity` gives it. Only the `WHERE` is rewritten: the
-# select list, `GROUP BY`, `HAVING` (moved or not, #141), `ORDER BY`
+# SQLite's `OP_Affinity` gives it. A literal constant (which cannot
+# raise) is converted here; any other is carried unevaluated, because
+# evaluating can raise and the planner never raises (`exec/expression.py`
+# evaluates it where the column is read). Only the `WHERE` is rewritten:
+# the select list, `GROUP BY`, `HAVING` (moved or not, #141), `ORDER BY`
 # and aggregate arguments keep the column, and a `HAVING` term is never
 # a source. v1 has no `COLLATE` and no non-`BINARY` column, the one
 # case SQLite does not propagate.
 
 
-def _constant_of(expr: Expr) -> Literal | UnaryOp | None:
-    """*expr* if it is a source's constant - a `Literal`, or a chain of
-    unary `+`/`-` over a numeric `Literal` - and `None` otherwise."""
+def _is_literal_constant(expr: Expr) -> bool:
+    """Whether *expr* is a `Literal`, or a chain of unary `+`/`-` over a
+    numeric `Literal`: a constant that is converted when planned (it
+    cannot raise)."""
     node = expr
     while isinstance(node, UnaryOp):
         node = node.operand
     if not isinstance(node, Literal):
+        return False
+    return node is expr or isinstance(node.value, (int, float))
+
+
+def _is_constant(expr: Expr, allow_replaced: bool) -> bool:
+    """Whether *expr* reads no column: no `BoundColumnRef`, no function
+    call, no `Star`. A `FixedColumnRef` (a column replaced in an earlier
+    pass) counts only when *allow_replaced*. A loop (#107)."""
+    pending: list[Expr] = [expr]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (BoundColumnRef, ColumnRef, FunctionCall, Star)):
+            return False
+        if isinstance(node, FixedColumnRef) and not allow_replaced:
+            return False
+        pending.extend(children(node))
+    return True
+
+
+def _eq_constant(expr: Expr) -> Expr | None:
+    """*expr* if it is the `K` of `X = K`: a constant that is not the
+    bare replaced column, however parenthesized."""
+    if isinstance(expr, FixedColumnRef) or not _is_constant(expr, True):
         return None
-    if node is not expr and not isinstance(node.value, (int, float)):
-        return None
-    assert isinstance(expr, (Literal, UnaryOp))
     return expr
 
 
-def _source_of(term: Expr) -> tuple[BoundColumnRef, Literal | UnaryOp] | None:
+def _source_of(term: Expr) -> tuple[BoundColumnRef, Expr] | None:
     """`(column, constant)` when one top-level `WHERE` term is a source,
     `None` otherwise."""
     if isinstance(term, BinaryOp) and term.op is BinaryOperator.EQ:
-        right_constant = _constant_of(term.right)
+        right_constant = _eq_constant(term.right)
         if isinstance(term.left, BoundColumnRef) and right_constant is not None:
             return term.left, right_constant
-        left_constant = _constant_of(term.left)
+        left_constant = _eq_constant(term.left)
         if isinstance(term.right, BoundColumnRef) and left_constant is not None:
             return term.right, left_constant
         return None
     if isinstance(term, In) and not term.negated and len(term.values) == 1:
-        constant = _constant_of(term.values[0])
-        if isinstance(term.left, BoundColumnRef) and constant is not None:
-            return term.left, constant
+        if isinstance(term.left, BoundColumnRef) and _is_constant(term.values[0], False):
+            return term.left, term.values[0]
     return None
 
 
-def _propagate_constants(where: Expr, schema: Schema) -> Expr:
-    """*where* with SQLite's constant propagation applied - see the
-    section comment above. *where* itself when it has no source, so a
-    `WHERE` with none plans exactly as before #142; otherwise the same
-    `AND` shape with every term but the sources used rewritten, and a
-    term with nothing to replace kept as the same object. *schema* is
-    the scan's, which the `WHERE` `Filter` reads.
-
-    Loops only (#107): `split_conjuncts`, a backwards scan for the
-    sources, and the iterative `fix_columns` and `replace_conjuncts`."""
-    terms = split_conjuncts(where)
+def _propagation_pass(terms: list[Expr], schema: Schema) -> list[Expr]:
+    """One pass over the top-level terms: every term but the sources
+    used rewritten, and a term with nothing to replace kept as the same
+    object. *terms* itself when there is no source. *schema* is the
+    scan's, which the `WHERE` `Filter` reads."""
     fixed: dict[int, Value] = {}
+    carried: dict[int, Expr] = {}
     source_index: dict[int, int] = {}
     for index in range(len(terms) - 1, -1, -1):
         found = _source_of(terms[index])
         if found is None:
             continue
         column, constant = found
-        if column.offset in fixed:
+        if column.offset in source_index:
             continue
-        value = evaluate(constant, (), schema)
-        assert not isinstance(value, bool), "plan/planner.py: a source constant is a value, not a condition"
-        fixed[column.offset] = apply_column_affinity(value, schema.columns[column.offset].type)
         source_index[column.offset] = index
-    if len(fixed) == 0:
-        return where
+        if _is_literal_constant(constant):
+            value = evaluate(constant, (), schema)
+            assert not isinstance(value, bool), "plan/planner.py: a source constant is a value, not a condition"
+            fixed[column.offset] = apply_column_affinity(value, schema.columns[column.offset].type)
+        else:
+            carried[column.offset] = constant
+    if len(source_index) == 0:
+        return terms
     kept = set(source_index.values())
     rewritten: list[Expr] = []
     for index, term in enumerate(terms):
-        if index in kept:
-            rewritten.append(term)
-        else:
-            rewritten.append(fix_columns(term, fixed))
-    return replace_conjuncts(where, rewritten)
+        rewritten.append(term if index in kept else fix_columns(term, fixed, carried))
+    return rewritten
+
+
+def _propagate_constants(where: Expr, schema: Schema) -> Expr:
+    """*where* with SQLite's constant propagation applied - see the
+    section comment above. *where* itself when no pass changes
+    anything, so a `WHERE` with no source plans exactly as before #142;
+    otherwise the same `AND` shape with the rewritten terms.
+
+    Loops only (#107): `split_conjuncts`, the passes, and the iterative
+    `fix_columns` and `replace_conjuncts`."""
+    terms = split_conjuncts(where)
+    changed = False
+    while True:
+        rewritten = _propagation_pass(terms, schema)
+        if all(new is old for new, old in zip(rewritten, terms)):
+            break
+        terms = rewritten
+        changed = True
+    if not changed:
+        return where
+    return replace_conjuncts(where, terms)
 
 
 # --- WHERE terms with no column, decided before any row (#171) -------------

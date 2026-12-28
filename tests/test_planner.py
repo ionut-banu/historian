@@ -2189,3 +2189,125 @@ def test_a_deep_having_chain_folds_without_recursion():
     assert _kinds(tree) == ["Project", "Filter", "Aggregate", "ConstantGuard", "Filter", "Scan"]
     assert _guard(tree).terms() == (like,)
     assert _is_literal_zero(_chain(tree)[1].predicate())
+
+
+# --- Expression constants and repeated passes (#179) ---------------------------
+#
+# A source's constant is any column-free expression, carried on the
+# `FixedColumnRef` (`.constant`, evaluated where the column is read) and
+# never evaluated by the planner; the rewrite repeats until a pass changes
+# nothing. A literal source still holds its converted value (`.value`,
+# `.constant is None`), as #142 built it.
+
+
+def test_an_expression_source_rewrites_the_guard_and_is_kept():
+    """`NOT (line_no = 5 AND ERR) AND line_no = 2 + 3`: the `Filter` holds
+    the source as bound; the guard's `line_no` is a `FixedColumnRef`
+    carrying the bound `2 + 3` itself, unevaluated; the bound statement
+    is not mutated."""
+    bound, tree = _planned(f"SELECT path FROM widgets WHERE NOT (line_no = 5 AND {_ERR}) AND line_no = 2 + 3")
+    guard, source = _where_terms(tree)
+    bound_guard, bound_source = walk.split_conjuncts(bound.where)
+    assert source is bound_source
+    inner = guard.operand
+    fixed = inner.left.left
+    assert isinstance(fixed, walk.FixedColumnRef)
+    assert (fixed.offset, fixed.name) == (1, "line_no")
+    assert fixed.constant is bound_source.right
+    assert [type(ref) for ref in _fixed_refs(guard)] == [walk.FixedColumnRef]
+    assert len(_column_refs(bound_guard)) == 2
+    assert isinstance(bound_guard.operand.left.left, BoundColumnRef)
+
+
+def test_a_constant_on_the_left_and_in_a_one_element_in_is_a_source():
+    for source in ("2 + 3 = line_no", "line_no IN (2 + 3)", "(line_no) = (2 + 3)"):
+        _bound, tree = _planned(f"SELECT path FROM widgets WHERE NOT (line_no = 5 AND {_ERR}) AND {source}")
+        guard, _source = _where_terms(tree)
+        assert len(_fixed_refs(guard)) == 1, source
+
+
+def test_a_raising_constant_plans_and_is_not_evaluated():
+    """The constant raises when evaluated; planning is not evaluating."""
+    _bound, tree = _planned(f"SELECT path FROM widgets WHERE NOT (line_no = 5 AND {_ERR}) AND line_no = ('a' LIKE 'a' ESCAPE 'ab')")
+    (fixed,) = _fixed_refs(_where_terms(tree)[0])
+    assert isinstance(fixed.constant, Like)
+    format_plan(tree)
+
+
+def test_two_passes_rewrite_in_the_order_sqlite_does():
+    """`path = 'q'` is a source in pass 1, which makes `line = path || ''`
+    a source for pass 2: the guard's `line` carries `path || ''` with the
+    pass-1 `path` inside it."""
+    _bound, tree = _planned(
+        f"SELECT path FROM widgets WHERE NOT (author_email = 'q' AND {_ERR}) AND path = 'q' AND author_email = path || ''"
+    )
+    guard, source, chain = _where_terms(tree)
+    (email,) = [ref for ref in _fixed_refs(guard) if ref.name == "author_email"]
+    assert isinstance(email.constant, BinaryOp)
+    assert isinstance(email.constant.left, walk.FixedColumnRef) and email.constant.left.value == "q"
+    assert email.constant.left.constant is None
+    assert _fixed_refs(chain)[0].name == "path"
+
+
+def test_a_bare_replaced_column_is_not_a_source_in_the_next_pass():
+    _bound, tree = _planned(
+        f"SELECT path FROM widgets WHERE NOT (author_email = 'q' AND {_ERR}) AND path = 'q' AND author_email = path"
+    )
+    guard, _source, _bare = _where_terms(tree)
+    assert [ref.name for ref in _fixed_refs(guard) if ref.name == "author_email"] == []
+
+
+def test_the_passes_stop_when_nothing_changes(monkeypatch):
+    """A chain of three columns changes in three passes and a fourth
+    changes nothing: at most the number of columns plus one."""
+    calls = []
+    original = planner._propagation_pass
+
+    def counting(terms, schema):
+        calls.append(1)
+        return original(terms, schema)
+
+    monkeypatch.setattr(planner, "_propagation_pass", counting)
+    _planned("SELECT path FROM widgets WHERE line_no = path + 0 AND path = author_email + 0 AND author_email = '1'")
+    assert len(calls) <= len(_SCHEMA.columns) + 1
+    calls.clear()
+    _planned("SELECT path FROM widgets WHERE line_no > 0")
+    assert len(calls) == 1
+
+
+def test_a_where_with_no_source_is_the_bound_expression_itself():
+    bound, tree = _planned("SELECT path FROM widgets WHERE line_no + 0 = 2 + 3 AND path IS 'a' AND line_no = line_no + 7")
+    assert _chain(tree)[-2].predicate() is bound.where
+
+
+@pytest.mark.parametrize(
+    "literal, value",
+    [("'05'", 5), ("5.0", 5), ("' 5'", 5), ("'x'", "x"), ("-5", -5), ("NULL", None)],
+)
+def test_a_literal_source_still_holds_its_converted_value(literal, value):
+    _bound, tree = _planned(f"SELECT path FROM widgets WHERE NOT (line_no = 9 AND {_ERR}) AND line_no = {literal}")
+    (fixed,) = _fixed_refs(_where_terms(tree)[0])
+    assert fixed.constant is None
+    assert fixed.value == value and type(fixed.value) is type(value)
+
+
+def test_900_conjuncts_with_an_expression_source_last_plan_and_run():
+    terms = [f"line_no > {index - 1000}" for index in range(899)]
+    sql = f"SELECT path FROM widgets WHERE {' AND '.join(terms)} AND line_no = 2 + 3"
+    _bound, tree = _planned(sql, [("a.py", 5, None), ("b.py", 6, None)])
+    assert len(_where_terms(tree)) == 900
+    assert list(tree.rows()) == [("a.py",)]
+
+
+def test_a_constant_expression_5000_deep_plans_and_runs():
+    """Deeper than the parser allows: every walk and the evaluator are
+    loops."""
+    constant = _lit(1)
+    for _ in range(_DEEP):
+        constant = _bin(Op.ADD, constant, _lit(0))
+    guard = _bin(Op.EQ, _col("line_no"), _lit(1))
+    where = And(left=guard, right=_bin(Op.EQ, _col("line_no"), constant), position=_POS)
+    stmt = _stmt([_select_item(_col("path"))], where=where)
+    tree = plan(stmt, Path("/unused"), tables=_fake_tables(_EstimatingSource([("a.py", 1, None), ("b.py", 2, None)])))
+    assert list(tree.rows()) == [("a.py",)]
+    format_plan(tree)

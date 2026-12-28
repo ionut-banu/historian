@@ -697,6 +697,55 @@ def test_a_line_no_source_leaves_path_pushdown_alone(tiny_repo):
 
 
 
+# --- An expression source is not offered to the scan (#179) ---------------------
+#
+# A source whose constant is an expression (`path = 'src/' || 'utils.py'`)
+# is not a text literal and no scan accepts it, so nothing is pushed
+# where the `LIKE`/`IN` beside it used to be. The "after" numbers below are
+# what #179 builds; #199 (folding a constant expression to a literal for
+# the scan) restores the "before" ones, and these tests change with it.
+
+
+def test_an_expression_path_source_alone_blames_every_path(tiny_repo):
+    """Unchanged by #179: `path = 'src/' || 'utils.py'` was never pushed.
+    Both paths, three git invocations (`ls-tree` and two blames)."""
+    rows = _check(
+        "SELECT count(*) FROM blame WHERE path = 'src/' || 'utils.py'",
+        tiny_repo,
+        blamed=["feature/thing.py", "src/utils.py"],
+        invocations=3,
+        pushed=0,
+    )
+    assert rows == [(2,)]
+
+
+def test_a_like_beside_an_expression_path_source_is_not_pushed(tiny_repo):
+    """On `main` the `LIKE` was pushed: `src/utils.py` alone, two
+    invocations. After #179 the `LIKE` is `'src/utils.py' LIKE 'src/%'`
+    and the source is not a literal: both paths, three invocations.
+    Oracle: `2`. #199 restores the "before" numbers."""
+    rows = _check(
+        "SELECT count(*) FROM blame WHERE path LIKE 'src/%' AND path = 'src/' || 'utils.py'",
+        tiny_repo,
+        blamed=["feature/thing.py", "src/utils.py"],
+        invocations=3,
+        pushed=0,
+    )
+    assert rows == [(2,)]
+
+
+def test_an_in_list_beside_an_expression_path_source_is_not_pushed(tiny_repo):
+    """Same as above for `IN`. Oracle: `2`."""
+    rows = _check(
+        "SELECT count(*) FROM blame WHERE path IN ('src/utils.py') AND path = 'src/' || 'utils.py'",
+        tiny_repo,
+        blamed=["feature/thing.py", "src/utils.py"],
+        invocations=3,
+        pushed=0,
+    )
+    assert rows == [(2,)]
+
+
 # --- A constant WHERE term decided before the scan is read (#171) -------
 #
 # The `ConstantGuard` evaluates the column-free terms on the first pull,

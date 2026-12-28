@@ -319,6 +319,8 @@ def test_condition_context_results_are_nonempty_where_expected(tiny_repo, tiny_c
 # and `ERR` - so propagation turns a conjunct into a constant term that
 # both engines decide before any row: 4,410 formulas up to two operators,
 # 200,000 more at three, over `tiny`, and the 4,410 over an empty table.
+# With it the full `HISTORIAN_SWEEP_OPERATORS=3` run is 4,488 tests and
+# took 41 minutes of wall time on a cloud container (#180).
 
 _SWEEP_OPERATORS = int(os.environ.get("HISTORIAN_SWEEP_OPERATORS", "2"))
 

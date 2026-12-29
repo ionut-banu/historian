@@ -771,51 +771,81 @@ def test_unary_minus_overflowing_int64_becomes_real():
     assert result == float(9223372036854775808)
 
 
-# --- Unary minus on the int64-min literal: a documented, partial fix ----
+# --- Unary minus on the int64-min literal (issue #181) ------------------
 #
 # sqlite3: `select -9223372036854775808, typeof(-9223372036854775808);`
 # -> -9223372036854775808|integer
 # sqlite3: `select -9223372036854775808+1, typeof(-9223372036854775808+1);`
 # -> -9223372036854775807|integer
+# sqlite3: `select typeof(-9223372036854775808.0)` -> real
 #
-# `sql/parser.py` (out of scope for #12) parses the digit sequence
-# "9223372036854775808" alone as the float 9223372036854775808.0,
-# since it overflows int64 as a plain INTEGER literal
-# (`_docs/decisions.md`, 2026-09-01) - so `-9223372036854775808` in
-# source text becomes `UnaryOp(NEG, Literal(9223372036854775808.0))`
-# once parsed. Naively negating that float loses precision once
-# arithmetic is involved (the double's ULP at 2**63 is 2048, so
-# `-9223372036854775808.0 + 1.0` rounds right back to
-# `-9223372036854775808.0` - the wrong answer). This module special-
-# cases exactly this AST shape to recover the correct exact int64-min
-# integer - see `_docs/decisions.md`, 2026-09-01 (int64 literal
-# overflow) for why the fix is necessarily incomplete: `sql/ast.py`'s
-# `Literal` has no field distinguishing this from an explicitly
-# `.0`-spelled REAL literal of the same value, and `sql/ast.py` is out
-# of scope for this issue.
+# `sql/parser.py` reads the digits "9223372036854775808" as the float
+# 2.0**63 (they overflow int64) and records on the `Literal` that this
+# was the INTEGER spelling (`int64_min_spelling`). Only that record
+# makes `-` over the literal the exact INTEGER minimum; the float's
+# value never does, so `9223372036854775808.0` and
+# `9223372036854775809` under `-` are the REAL -2.0**63. These tests
+# build the INTEGER spelling the way the parser does.
+
+
+def _int64_min_spelling() -> Literal:
+    return Literal(value=9223372036854775808.0, position=_POS, int64_min_spelling=True)
 
 
 def test_negated_int64_min_literal_is_the_exact_integer():
     from historian.exec.expression import evaluate
 
-    overflowed_literal = _lit(9223372036854775808.0)
-    result = evaluate(_unary(UnaryOperator.NEG, overflowed_literal), _ROW, _SCHEMA)
+    result = evaluate(_unary(UnaryOperator.NEG, _int64_min_spelling()), _ROW, _SCHEMA)
     assert result == -9223372036854775808
     assert isinstance(result, int)
 
 
 def test_negated_int64_min_literal_arithmetic_stays_exact():
-    """The case that actually distinguishes the fix from doing
-    nothing: naive float negation followed by + 1 silently loses the
-    +1 entirely (rounds back to the same float), where SQLite (and
-    this module, with the special case above) gives the exact
-    integer."""
+    """The case that actually distinguishes the fold from naive float
+    negation: `-9223372036854775808 + 1` is the exact integer, where
+    float negation followed by `+ 1` rounds back to the same float."""
+    from historian.exec.expression import evaluate
+
+    negated = _unary(UnaryOperator.NEG, _int64_min_spelling())
+    result = evaluate(_bin(Operator.ADD, negated, _lit(1)), _ROW, _SCHEMA)
+    assert result == -9223372036854775807
+    assert isinstance(result, int)
+
+
+def test_negated_int64_min_spelling_through_plus_is_the_exact_integer():
+    from historian.exec.expression import evaluate
+
+    plus = _unary(UnaryOperator.POS, _int64_min_spelling())
+    result = evaluate(_unary(UnaryOperator.NEG, plus), _ROW, _SCHEMA)
+    assert result == -9223372036854775808
+    assert isinstance(result, int)
+
+
+def test_negated_plain_real_two_pow_63_is_real():
+    """A REAL literal that is 2**63 as a double, with no INTEGER
+    spelling recorded, is the REAL -2**63 - not INT64_MIN."""
+    from historian.exec.expression import evaluate
+
+    result = evaluate(_unary(UnaryOperator.NEG, _lit(9223372036854775808.0)), _ROW, _SCHEMA)
+    assert isinstance(result, float)
+    assert result.hex() == (-9223372036854775808.0).hex()
+
+
+def test_negated_real_two_pow_63_through_plus_is_real():
+    from historian.exec.expression import evaluate
+
+    plus = _unary(UnaryOperator.POS, _lit(9223372036854775808.0))
+    result = evaluate(_unary(UnaryOperator.NEG, plus), _ROW, _SCHEMA)
+    assert isinstance(result, float)
+
+
+def test_negated_real_two_pow_63_arithmetic_stays_real():
     from historian.exec.expression import evaluate
 
     negated = _unary(UnaryOperator.NEG, _lit(9223372036854775808.0))
     result = evaluate(_bin(Operator.ADD, negated, _lit(1)), _ROW, _SCHEMA)
-    assert result == -9223372036854775807
-    assert isinstance(result, int)
+    assert isinstance(result, float)
+    assert result.hex() == (-9223372036854775808.0).hex()
 
 
 # --- Unary minus and the sign of zero (issue #110) ----------------------

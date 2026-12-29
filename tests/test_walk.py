@@ -110,6 +110,7 @@ def _fields(cls: type) -> list[tuple[str, str]]:
 #: `_plain_value` loudly rather than being skipped.
 _SAMPLES: dict[tuple[type, str], tuple[object, object]] = {
     (Literal, "value"): (1, 2),
+    (Literal, "int64_min_spelling"): (False, True),
     (ColumnRef, "table"): (None, "blame"),
     (ColumnRef, "name"): ("path", "line_no"),
     (BoundColumnRef, "offset"): (0, 1),
@@ -342,6 +343,13 @@ def test_literals_differing_only_in_int_versus_real_type_are_not_shape_equal():
     """`1 == 1.0` in Python, but they are different literals."""
     assert expr_shape_equal(Literal(1, _POS), Literal(1.0, _POS)) is False
     assert expr_shape_equal(Literal(1.0, _POS), Literal(1, _POS)) is False
+    # The INTEGER spelling of 2**63 and a REAL that is 2**63 hold the same
+    # float and are different literals (#181).
+    integer = Literal(9223372036854775808.0, _POS, int64_min_spelling=True)
+    real = Literal(9223372036854775808.0, _POS)
+    assert expr_shape_equal(integer, real) is False
+    assert expr_shape_equal(real, integer) is False
+    assert expr_shape_equal(integer, Literal(9223372036854775808.0, _POS, int64_min_spelling=True)) is True
 
 
 def test_function_names_are_compared_ascii_case_insensitively():

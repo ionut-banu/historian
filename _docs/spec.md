@@ -547,6 +547,34 @@ is a node, so it breaks the fold. `INTEGER` negation is unaffected.
 
 See `_docs/decisions.md`, 2026-09-29, issue #110.
 
+The int64 minimum has one spelling as a literal. A `-` over an
+INTEGER literal whose digits read exactly 9223372036854775808,
+through any parentheses and unary `+`, is the `INTEGER`
+-9223372036854775808 (SQLite folds the sign into the literal). No
+other literal gets that: a `-` over any other literal that is `2**63`
+as a double is the `REAL` -2**63, whether it was written with a
+decimal point (`9223372036854775808.0`, `9223372036854775807.0`,
+`9223372036854775808.5`, `00009223372036854775808.0`) or is an integer
+that overflows past 9223372036854775808 (`9223372036854775809`). The
+decision is made on how the literal was written, never on its value,
+so the parser keeps that spelling in the tree and the evaluator reads
+it from there. The `INTEGER` and the `REAL` compare equal and print
+the same digits in a result, so the difference shows only through
+arithmetic, `||` and a TEXT column's affinity, where the `REAL` gives
+`-9.22337203685478e+18`.
+
+```
+-9223372036854775808  -(9223372036854775808)      INTEGER
+-(+9223372036854775808)  -9223372036854775808 + 0  INTEGER
+-9223372036854775808.0                   -9.22337203685478e+18  REAL
+-9223372036854775808.0 + 0               -9.22337203685478e+18  REAL
+-(9223372036854775808.0) || ''           '-9.22337203685478e+18'
+-9223372036854775809 || ''               '-9.22337203685478e+18'
+-9223372036854775807.0                   -9.22337203685478e+18  REAL
+```
+
+See `_docs/decisions.md`, 2026-12-28, issue #181.
+
 A TEXT operand whose number is an integer-looking signed zero keeps
 that sign when its arithmetic partner is `REAL`. SQLite converts such
 text to both an integer `0` and a real `-0.0`; `+ - * /` use the

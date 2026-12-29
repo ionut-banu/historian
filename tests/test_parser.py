@@ -807,17 +807,63 @@ def test_arbitrarily_large_integer_becomes_a_float_not_an_error():
 
 
 def test_negative_int64_min_parses_without_error():
-    """Whether this folds to a negative int Literal or stays a UnaryOp
-    wrapping a float Literal is unspecified (issue #8's grooming) - it
-    is a UnaryOp wrapping a float here, and int64-min is deliberately
-    not special-cased (see _docs/decisions.md, 2026-09-01, and
-    UnaryOp's docstring in sql/ast.py). Only "parses, and is
-    numerically -9223372036854775808" is asserted."""
+    """`-9223372036854775808` is `UnaryOp(NEG, Literal)` - the minus is
+    not folded into the literal - and the literal records that it was
+    written as the INTEGER 9223372036854775808 (issue #181)."""
     expr = _select_expr("SELECT -9223372036854775808 FROM blame")
     assert isinstance(expr, UnaryOp)
     assert expr.op is UnaryOperator.NEG
     assert isinstance(expr.operand, Literal)
     assert -expr.operand.value == -9223372036854775808
+    assert expr.operand.int64_min_spelling is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "-9223372036854775808.0",
+        "-9223372036854775808.",
+        "-9223372036854775807.0",
+        "-9223372036854775809",
+        "-9223372036854775809.0",
+        "-99999999999999999999",
+    ],
+)
+def test_no_other_spelling_records_the_int64_minimum(text):
+    """The record is about how the literal was written, not about its
+    value: each of these is `2**63` or beyond as a double and none is
+    the INTEGER spelling (issue #181)."""
+    expr = _select_expr(f"SELECT {text} FROM blame")
+    assert isinstance(expr, UnaryOp)
+    assert isinstance(expr.operand, Literal)
+    assert isinstance(expr.operand.value, float)
+    assert expr.operand.int64_min_spelling is False
+
+
+def test_the_minimum_spelling_survives_unary_plus_and_parentheses():
+    expr = _select_expr("SELECT -(+9223372036854775808) FROM blame")
+    assert isinstance(expr, UnaryOp)
+    assert expr.op is UnaryOperator.NEG
+    assert isinstance(expr.operand, UnaryOp)
+    assert expr.operand.op is UnaryOperator.POS
+    assert isinstance(expr.operand.operand, Literal)
+    assert expr.operand.operand.int64_min_spelling is True
+
+
+def test_leading_zeros_do_not_change_the_minimum_spelling():
+    expr = _select_expr("SELECT -09223372036854775808 FROM blame")
+    assert isinstance(expr, UnaryOp)
+    assert expr.operand.int64_min_spelling is True
+
+
+def test_the_unsigned_spelling_and_its_real_twin_differ_in_the_tree():
+    """`9223372036854775808` and `9223372036854775808.0` hold the same
+    float; only the record tells them apart."""
+    integer = _select_expr("SELECT 9223372036854775808 FROM blame")
+    real = _select_expr("SELECT 9223372036854775808.0 FROM blame")
+    assert integer.value == real.value
+    assert integer.int64_min_spelling is True
+    assert real.int64_min_spelling is False
 
 
 def test_real_literal_is_a_float():

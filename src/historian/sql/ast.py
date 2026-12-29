@@ -178,13 +178,24 @@ class Literal(Expr):
 
     `value` is a `historian.values.Value` - already the Python type
     (`int`, `float`, `str`, or `None`) that the rest of the engine
-    consumes, not the token's raw text. See `_read_int_literal` in
+    consumes, not the token's raw text. See `_int_literal_value` in
     `parser.py` for the `INTEGER` overflow-to-`float` rule
     (`_docs/decisions.md`, 2026-09-01).
+
+    `int64_min_spelling` is True for exactly one thing: an `INTEGER`
+    token whose digits read 9223372036854775808 (leading zeros
+    allowed). Its `value` is the float `2.0**63`, the same float as
+    `9223372036854775808.0` or `9223372036854775809`, and the field is
+    the only record of the difference: a `-` over this spelling is the
+    INTEGER -9223372036854775808, a `-` over any other `2**63` is the
+    REAL (spec §3, `_docs/decisions.md`, 2026-12-28, issue #181). The
+    evaluator reads the field and never infers the spelling from
+    `value`.
     """
 
     value: Value
     position: Position
+    int64_min_spelling: bool = False
 
 
 @dataclass(frozen=True)
@@ -244,10 +255,11 @@ class UnaryOp(Expr):
 
     Never folded into a negative `Literal`, even when `operand` is
     itself a numeric literal (`-5` is `UnaryOp(NEG, Literal(5, ...))`,
-    not `Literal(-5, ...)`). Constant folding is a v2 optimisation, and
-    building it now against `INTEGER` overflow would tempt an int64-min
-    special case the grammar has nothing to observe by yet - see
-    `_docs/decisions.md`, 2026-09-01.
+    not `Literal(-5, ...)`). Constant folding is a v2 optimisation. The
+    int64 minimum is the one thing a `-` over a literal means that the
+    value alone cannot say: the `Literal` carries `int64_min_spelling`
+    for that, and the evaluator reads it - see `Literal` and
+    `_docs/decisions.md`, 2026-12-28.
     """
 
     op: UnaryOperator

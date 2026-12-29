@@ -13,7 +13,9 @@ from __future__ import annotations
 import dataclasses
 
 from historian.sql.ast import (
+    ColumnRef,
     Expr,
+    FunctionCall,
     Literal,
     OrderByItem,
     SelectItem,
@@ -28,7 +30,7 @@ from historian.sql.bind_expr import (
     _bind_star,
 )
 from historian.sql.bound import BindError, BoundOrderByItem, BoundSelectItem
-from historian.sql.walk import BoundColumnRef, contains_aggregate
+from historian.sql.walk import BoundColumnRef, children, contains_aggregate, is_aggregate_call
 
 # --- GROUP BY / HAVING (issue #69) ------------------------------------------
 #
@@ -36,8 +38,11 @@ from historian.sql.walk import BoundColumnRef, contains_aggregate
 # direct, via a select-list alias, or by ordinal (`select b, count(*)
 # from t group by 2` raises the identical "aggregate functions are not allowed in the
 # GROUP BY clause" sqlite3 gives for the direct and alias forms, not
-# "ludicrous but legal"). `contains_aggregate` is the one predicate
-# every one of those three routes checks against, after binding.
+# "ludicrous but legal"). `contains_aggregate` is the predicate every
+# one of those three routes checks against, after binding - for the
+# term that is the aggregate whole. An alias naming an aggregate,
+# reached inside a larger term (`GROUP BY +c`), is an aggregate misuse
+# instead (#184, `_is_aggregate_whole`).
 
 
 # --- Ordinal detection, shared by GROUP BY and ORDER BY (issue #61) --------
@@ -205,19 +210,54 @@ def _check_ordinal(raw_expr: Expr, index: int, clause: str, item_count: int) -> 
 # --- GROUP BY (issue #69) ----------------------------------------------------
 
 
-def _reject_aggregate_keys(group_by: tuple[Expr, ...], keys: list[Expr | None]) -> tuple[Expr, ...]:
-    """Pass 3 of `_bind_group_by`: reject a key that is, or reaches, an
-    aggregate call, and return the keys, all bound, in clause order."""
+def _has_written_aggregate(raw_expr: Expr) -> bool:
+    """Whether an aggregate call is written anywhere in *raw_expr*, an
+    unbound term (#184). An explicit stack, no recursion (#107). A call
+    that is no aggregate (`abs(c)`, the scalar `max(c, 1)`) is not one."""
+    pending: list[Expr] = [raw_expr]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, FunctionCall) and is_aggregate_call(node):
+            return True
+        pending.extend(children(node))
+    return False
+
+
+def _is_aggregate_whole(raw_expr: Expr, key: Expr) -> bool:
+    """Whether the `GROUP BY` term *raw_expr* (bound to *key*) is judged
+    an aggregate key before it is walked (#184, spec §3): the bound key
+    contains an aggregate call, and the raw term, parentheses already
+    stripped by the parser, is a bare name or an integer ordinal
+    standing for an aggregate, or has an aggregate call written in it.
+    An alias reached only inside a larger term is not."""
+    if not contains_aggregate(key):
+        return False
+    if isinstance(raw_expr, ColumnRef) or _ordinal_value(raw_expr) is not None:
+        return True
+    return _has_written_aggregate(raw_expr)
+
+
+def _reject_aggregate_keys(
+    group_by: tuple[Expr, ...], keys: list[Expr | None], alias_misuse: list[BindError]
+) -> tuple[Expr, ...]:
+    """Pass 3 of `_bind_group_by`, and the last of its rejections that
+    SQLite makes: first a term that is an aggregate whole (`_is_aggregate_whole`),
+    the first in clause order, with the GROUP BY message; then, when no
+    term is, the last of *alias_misuse* - the misuse of every select-list
+    alias naming an aggregate that the walk reached inside a larger term,
+    in clause order (#184). Returns the keys, all bound, in clause order."""
     bound_keys: list[Expr] = []
     for raw_expr, key in zip(group_by, keys):
         assert key is not None
-        if contains_aggregate(key):
+        if _is_aggregate_whole(raw_expr, key):
             raise BindError(
                 "aggregate functions are not allowed in the GROUP BY clause",
                 raw_expr.position,
                 (),
             )
         bound_keys.append(key)
+    if alias_misuse:
+        raise alias_misuse[-1]
     return tuple(bound_keys)
 
 
@@ -241,14 +281,20 @@ def _bind_group_by(
        counting) and resolved to that item's own bound expression -
        purely by position, never through `_resolve_column`, since an
        ordinal is not a name.
-    3. A term that is, or reaches, an aggregate call - written
-       directly, an alias of one, or an ordinal pointing at one - is
-       rejected identically, whichever route reaches it: `GROUP BY
-       count(*), 99` reports the ordinal.
+    3. A term that is an aggregate whole - a bare alias of one, an
+       ordinal pointing at one, or any term with an aggregate call
+       written in it - is rejected with the GROUP BY message, whichever
+       route reaches it: `GROUP BY count(*), 99` reports the ordinal.
+       Only when no term is, an alias of an aggregate reached inside a
+       larger term (`+c`, `abs(c)`, `c IS NULL`) is an aggregate
+       misuse (#184), the last one in clause order, collected by the
+       walk in `_Context.alias_misuse` and raised here, at GROUP BY's
+       turn, below every error of the passes above.
 
     The keys come back in clause order, exactly as the one-pass
     version built them.
     """
+    alias_misuse: list[BindError] = []
     group_ctx = dataclasses.replace(
         ctx,
         select_items=bound_items,
@@ -256,7 +302,17 @@ def _bind_group_by(
         alias_first=False,
         reject_aggregates=False,
         late_misuse=None,
+        alias_misuse=alias_misuse,
     )
+    keys = _bind_group_by_keys(group_by, group_ctx, bound_items)
+    return _reject_aggregate_keys(group_by, keys, alias_misuse)
+
+
+def _bind_group_by_keys(
+    group_by: tuple[Expr, ...], group_ctx: _Context, bound_items: tuple[BoundSelectItem, ...]
+) -> list[Expr | None]:
+    """Passes 1 and 2 of `_bind_group_by`: every term bound, in clause
+    order, ordinals resolved to their select item. Every key is set."""
     keys: list[Expr | None] = []
     for index, raw_expr in enumerate(group_by):
         ordinal = _ordinal_value(raw_expr)
@@ -270,7 +326,7 @@ def _bind_group_by(
         if keys[index] is None:
             ordinal = _check_ordinal(raw_expr, index, "GROUP BY", len(bound_items))
             keys[index] = bound_items[ordinal - 1].expr
-    return _reject_aggregate_keys(group_by, keys)
+    return keys
 
 
 # --- ORDER BY (issue #61) ----------------------------------------------------

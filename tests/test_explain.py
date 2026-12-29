@@ -229,7 +229,8 @@ def test_a_call_written_twice_is_listed_once_on_the_aggregate_line():
         ("path = 'src/utils.py'", "path = 'src/utils.py'"),
         ("path IN ('a', 'b')", "path IN ('a', 'b')"),
         ("path NOT IN ('a')", "path NOT IN ('a')"),
-        ("path IN ()", "path IN ()"),
+        ("path IN ()", "0"),  # folded by the parser (#185)
+        ("path NOT IN ()", "1"),
         ("path = 'it''s'", "path = 'it''s'"),
         ("path LIKE 'a%' ESCAPE '!'", "path LIKE 'a%' ESCAPE '!'"),
         ("path NOT LIKE 'a%'", "path NOT LIKE 'a%'"),

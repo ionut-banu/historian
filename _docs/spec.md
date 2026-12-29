@@ -370,6 +370,8 @@ src/historian/
   sql/grouped.py   the grouped and DISTINCT narrowing checks
   sql/sqlite_functions.py  SQLite's built-in function names and the
                    argument counts each accepts, from the oracle
+  sql/fold.py      the parse-time folds of `x AND 0` and `x IN ()`,
+                   and the call test the height count shares
   sql/walk.py      shared expression walks: children, rebuild, shape
                    equality, aggregate detection; BoundColumnRef
   plan/nodes.py    operator tree definitions
@@ -1043,7 +1045,7 @@ columns that do not exist, `nofn` a function that does not.
   and a node that did not fold is not always false (its subtree
   holds a call, so no `AND` above it folds either). `nofn(<999 ones>)
   AND 0`, `abs(<999 ones>) AND 0`, `count(<999 ones>) AND 0`,
-  `nofn(<999 ones>) IN ()` and `(<999 ones>) LIKE 'a' AND 0` are too
+  `nofn(<999 ones>) IN ()` and `((<999 ones>) LIKE 'a') AND 0` are too
   large in SQLite and in historian, in every clause (`LIMIT` and
   `OFFSET` one level earlier, as for any expression, #107); with 998
   ones they are accepted by the height rule.

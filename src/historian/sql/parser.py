@@ -188,8 +188,10 @@ limit first, while it is being read.
 Parse-time folds (issue #185): right after that check, `_parse_expr`
 passes the whole clause expression through `sql/fold.py`'s `fold_expr`,
 which replaces `x AND 0` and `x IN ()` as SQLite's parser does before
-any name is resolved. Heights are measured on the tree as written;
-every later stage reads the folded tree.
+any name is resolved. Heights are measured on the tree as written,
+and count the two folds only where `fold.and_folds` holds, that is
+when no function call is in the operand (issue #186); every later
+stage reads the folded tree.
 """
 
 from __future__ import annotations

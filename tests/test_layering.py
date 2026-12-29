@@ -136,6 +136,22 @@ def test_atof_alone_imports_no_subprocess_and_nothing_from_historian():
     assert result.returncode == 0, result.stderr
 
 
+def test_sqlite_functions_alone_imports_no_subprocess_and_nothing_from_historian():
+    """`sql/sqlite_functions.py` (issue #183) is data and one lookup,
+    standard library only, like `ascii.py` and `atof.py`: the binder
+    and `sql/walk.py` both import it, so it imports nothing from
+    `historian` and touches no git."""
+    code = (
+        "import historian.sql.sqlite_functions, sys; "
+        "assert 'subprocess' not in sys.modules, 'subprocess'; "
+        "extra = sorted(m for m in sys.modules if m.startswith('historian') "
+        "and m not in ('historian', 'historian.sql', 'historian.sql.sqlite_functions')); "
+        "assert not extra, extra"
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+
+
 # --- #52: the binder's and planner's views can't diverge -------------------
 
 

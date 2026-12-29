@@ -31,8 +31,8 @@ same class. `FixedColumnRef` (#142), the column the planner has
 replaced by a constant, is defined here for the same reason.
 
 Imports only the standard library, `historian.ascii`,
-`historian.values` (for the `Value` type), `sql/ast.py` and
-`sql/lexer.py`: no git, no subprocess, no binder.
+`historian.values` (for the `Value` type), `sql/ast.py`,
+`sql/lexer.py` and `sql/sqlite_functions.py`: no git, no subprocess, no binder.
 """
 
 from __future__ import annotations
@@ -59,6 +59,7 @@ from historian.sql.ast import (
     UnaryOp,
 )
 from historian.sql.lexer import Position
+from historian.sql.sqlite_functions import AGGREGATE, classify
 from historian.values import Value
 
 __all__ = [
@@ -66,9 +67,11 @@ __all__ = [
     "FixedColumnRef",
     "can_raise",
     "children",
+    "call_argument_count",
     "contains_aggregate",
     "expr_shape_equal",
     "fix_columns",
+    "is_aggregate_call",
     "is_aggregate_query",
     "is_constant",
     "is_constant_term",
@@ -292,16 +295,35 @@ def _same_node_fields(a: Expr, b: Expr) -> bool:
     raise AssertionError(f"sql/walk.py: unhandled expression node type {type(a).__name__}")
 
 
+def call_argument_count(call: FunctionCall) -> int:
+    """The number of arguments SQLite sees in *call*: `f(*)` has none -
+    `*` is no argument, `f(*)` is `f()` to SQLite (measured for every
+    built-in, #183) - so the sole unqualified `*` counts 0. A qualified
+    star is not that, and never reaches here (the binder rejects it)."""
+    if len(call.args) == 1 and isinstance(call.args[0], Star) and call.args[0].table is None:
+        return 0
+    return len(call.args)
+
+
+def is_aggregate_call(call: FunctionCall) -> bool:
+    """Whether *call* is an aggregate to SQLite: its name is in the
+    table of SQLite's built-in functions (`sql/sqlite_functions.py`)
+    with an aggregate form for its argument count. `total(x)` and
+    `max(x)` are, `max(x, y)` is a scalar and `abs(x)` is not."""
+    return classify(call.name, call_argument_count(call)) == AGGREGATE
+
+
 def contains_aggregate(expr: Expr) -> bool:
     """Whether *expr* - already bound, so every `FunctionCall` in it is
-    a real, validated aggregate call (v1 has no scalar functions) -
-    contains an aggregate call anywhere in its tree. A loop over an
-    explicit stack of nodes still to look at (issue #107); the order
-    they are visited in does not matter for a yes/no answer."""
+    a call the binder accepted: one of the five implemented aggregates -
+    contains an aggregate call (`is_aggregate_call`) anywhere in its
+    tree. A loop over an explicit stack of nodes still to look at (issue
+    #107); the order they are visited in does not matter for a yes/no
+    answer."""
     pending: list[Expr] = [expr]
     while pending:
         node = pending.pop()
-        if isinstance(node, FunctionCall):
+        if isinstance(node, FunctionCall) and is_aggregate_call(node):
             return True
         if isinstance(node, ColumnRef):
             raise AssertionError("sql/walk.py: contains_aggregate needs a bound tree")
@@ -314,10 +336,12 @@ def is_constant(expr: Expr) -> bool:
     (`sqlite3ExprIsConstant`, before any name is resolved): no column
     reference and no function call anywhere in its tree. `LIKE` is
     SQLite's built-in `like()`, a constant function, so it is constant
-    when its operands are. Any `FunctionCall` is not: historian's are
-    aggregates or unknown names, neither constant to SQLite - and a
-    built-in scalar SQLite would count (`abs(1)`) is an unknown name to
-    historian until #183. SQLite's parser also folds `x AND 0` and `x IN
+    when its operands are. Any `FunctionCall` is not, so a built-in
+    scalar SQLite would count (`abs(1)`) is not constant here either
+    (#183): where it matters, an error recorded inside the call is
+    found by walking it, which gives SQLite's answer (the one-element
+    `IN` of `abs(nofn(1))` is measured). SQLite's parser also folds
+    `x AND 0` and `x IN
     ()` (with no call in `x`) to a constant first; historian does not
     fold them (#185), so here a column under such a fold still makes the
     tree not constant. (`sql/parser.py`'s `_node_height` keeps its own

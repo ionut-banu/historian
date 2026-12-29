@@ -20,8 +20,12 @@ depends on the node it meets (`_visit`, one branch per rule):
    recorded. One that does not records `no such column` and ABORTs.
 2. A function call records at most one error of its own before its
    arguments (`_call_error`): aggregate misuse if it is an aggregate -
-   known name, right argument count - where none is allowed, else `no
-   such function`, else `wrong number of arguments`. Then it walks its
+   known name, right argument count - where none is allowed, `misuse of
+   window function` if it is a window-only function (right name, right
+   argument count), else `no such function`, else `wrong number of
+   arguments`. What a call is, is decided by the table of SQLite's
+   built-in functions (`sql/sqlite_functions.py`, #183), not by whether
+   historian implements it. Then it walks its
    arguments left to right, stopping at the first ABORT, and returns
    normally. Inside the arguments of an aggregate accepted where it
    stands, no aggregate is allowed (`_argument_permission`).
@@ -55,32 +59,35 @@ historian's own rejections are never recorded here; `sql/binder.py`
 raises them after every clause, and only if nothing else was raised.
 See `_docs/decisions.md`, 2026-10-07.
 
-Aggregate calls (issue #60)
------------------------------
+Function calls (issues #60, #183)
+-----------------------------------
 
-v1's grammar has no scalar functions at all (`_docs/spec.md` §1:
-"Scalar functions: a deliberately small set, chosen when the queries
-need them rather than up front" - none chosen yet), so `_AGGREGATE_NAMES`
-below (`count`/`sum`/`avg`/`min`/`max`) is not a partial registry
-alongside some other kind of function - it is every `FunctionCall`
-name this grammar can ever legally bind. `_call_error` checks a
-call's name (ASCII-fold, same rule as every other identifier in this
-module) against that set first: an unrecognised name is "no such
-function: ...", closing the gap #45 complained about (`SELECT
-nonexistent_fn(path) FROM blame` used to bind successfully and only
-fail later, generically, in `exec/expression.py`). Until #183 that
-includes every one of SQLite's own built-in scalar functions - `abs`,
-`length` - which SQLite accepts: an accepted difference. A recognised
-name still gets its arity checked (`count` takes zero or one
-argument, `*` counts as one; `sum`/`avg`/`min`/`max` take exactly one,
-and never `*`) and, where the walk's permission forbids an aggregate
-(`WHERE` of a non-aggregate query, `LIMIT`/`OFFSET`, or another
-aggregate's arguments), is a misuse - `WHERE count(*) > 1` matches
-`sqlite3`'s own "misuse of aggregate function" rejection, though not
-its wording (§3's Errors section does not require that); the message
-names the clause. In `WHERE` of an aggregate query and `ORDER BY` of
-a non-aggregate one the misuse is collected instead, and reported
-late: see `sql/binder.py`'s "Resolution order".
+`_call_error` asks `sql/sqlite_functions.py`'s table what a call is,
+from its name (ASCII-fold, same rule as every other identifier in this
+module) and its argument count, `*` being no argument as in SQLite: an
+unknown name is "no such function: ..." (closing the gap #45
+complained about: `SELECT nonexistent_fn(path) FROM blame` used to
+bind and only fail later, generically, in `exec/expression.py`); a
+known name with a count it does not accept is "wrong number of
+arguments to function ...()"; a window-only function is "misuse of
+window function ...()"; an aggregate - any of the table's, `total` and
+`group_concat` as much as `sum` - where the walk's permission forbids
+one (`WHERE` of a non-aggregate query, `LIMIT`/`OFFSET`, or another
+aggregate's arguments) is a misuse, as `sqlite3` says ("misuse of
+aggregate function"), though not in its wording (§3's Errors section
+does not require that); the message names the clause. In `WHERE` of an
+aggregate query and `ORDER BY` of a non-aggregate one the misuse is
+collected instead, and reported late: see `sql/binder.py`'s
+"Resolution order". These errors are SQLite's, and recorded in the
+walk.
+
+A call SQLite accepts and historian does not implement - every scalar
+(`abs`), the scalar `max(x, y)`, an aggregate outside `count`/`sum`/
+`avg`/`min`/`max` where an aggregate stands - is no error of the walk.
+It is collected (`_Context.unsupported`, `_collect_unsupported`), first
+one met, and `bind()` raises it after every error SQLite raises, before
+historian's own rejections, as "<name>() is a SQLite built-in function
+that historian does not implement" (`_step9_late_errors`).
 
 Two more aggregate-misuse shapes, closed by issue #102, follow the
 same "reject at bind time, unconditionally" rule rather than waiting
@@ -156,7 +163,7 @@ directly: only the 26 ASCII letters move, nothing else is consulted.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from historian.ascii import ascii_fold
 from historian.schema import Schema
@@ -172,23 +179,32 @@ from historian.sql.ast import (
     Star,
 )
 from historian.sql.bound import BindError, BoundSelectItem
+from historian.sql.sqlite_functions import (
+    AGGREGATE,
+    NO_SUCH_FUNCTION,
+    WINDOW,
+    WRONG_COUNT,
+    classify,
+)
 from historian.sql.walk import (
     BoundColumnRef,
+    call_argument_count,
     children,
     contains_aggregate,
+    is_aggregate_call,
     is_constant,
     resolution_children,
     with_resolution_children,
 )
 
 
-#: The v1 aggregate registry (issue #60): every `FunctionCall` name
-#: this grammar can legally bind, ASCII-folded. v1 has no scalar
-#: functions (`_docs/spec.md` §1), so this is not a partial list
-#: alongside some other kind of function - anything not in it is
-#: unconditionally unknown. See the module docstring's "Aggregate
+#: What historian implements of SQLite's functions (issue #60): the five
+#: aggregates, ASCII-folded. Which names SQLite has, and with how many
+#: arguments, is the table in `sql/sqlite_functions.py` (#183); a call
+#: to anything else SQLite accepts is rejected late as a built-in
+#: historian does not implement. See the module docstring's "Function
 #: calls" section.
-_AGGREGATE_NAMES = frozenset({"count", "sum", "avg", "min", "max"})
+_IMPLEMENTED_AGGREGATES = frozenset({"count", "sum", "avg", "min", "max"})
 
 
 # --- ASCII-only folding --------------------------------------------------
@@ -250,6 +266,13 @@ class _Context:
     #: against no table at all - every column reference there, a real
     #: column or an alias, is "no such column".
     columns_visible: bool = True
+    #: Issue #183: the calls SQLite accepts and historian does not
+    #: implement, in the order the walk met them. Never recorded in the
+    #: walk: `bind()` raises the first one after every clause, once
+    #: nothing SQLite rejects is left (`_step9_late_errors`). One list
+    #: for the whole statement, shared by every `_Context` made from
+    #: this one by `dataclasses.replace`.
+    unsupported: list[BindError] = field(default_factory=list)
 
 
 # --- FROM-table resolution -------------------------------------------------
@@ -469,46 +492,41 @@ def _bind_column(ref: ColumnRef, ctx: _Context, permission: int) -> tuple[Expr |
     return resolved, None
 
 
-# --- Aggregate calls (issue #60) ----------------------------------------------
+# --- Function calls (issues #60, #183) ------------------------------------------
 
 
-def _arity_error(call: FunctionCall) -> BindError | None:
-    """The arity error for a call to one of `_AGGREGATE_NAMES`, or
-    `None` when the argument count is right. `count` takes zero
-    arguments, `*` or one expression; `sum`/`avg`/`min`/`max` take
-    exactly one expression and never `*` - `sum(*)` is not `sum(<every
-    column>)`, and SQLite reports it as the same arity error (checked
-    against the oracle)."""
-    message = f"wrong number of arguments to function {call.name}()"
-    if ascii_fold(call.name) == "count":
-        # count() and count(*) are both zero-column forms (`*` is one
-        # AST node, not zero); count(<expr>) is the one-argument form.
-        if len(call.args) > 1:
-            return BindError(message, call.position, ())
-        return None
-    if len(call.args) != 1 or isinstance(call.args[0], Star):
-        return BindError(message, call.position, ())
-    return None
+def _is_implemented(call: FunctionCall) -> bool:
+    """One of the five aggregates historian runs, called with a count of
+    arguments it accepts (`max(x)`, not the scalar `max(x, y)`)."""
+    return ascii_fold(call.name) in _IMPLEMENTED_AGGREGATES and is_aggregate_call(call)
 
 
-def _is_aggregate_call(call: FunctionCall) -> bool:
-    """A known aggregate name with an argument count it accepts."""
-    return ascii_fold(call.name) in _AGGREGATE_NAMES and _arity_error(call) is None
+def _unsupported_error(call: FunctionCall) -> BindError:
+    """A call SQLite accepts and historian does not implement, in the
+    wording of §5's unsupported grammar, naming the function as written."""
+    return BindError(
+        f"{call.name}() is a SQLite built-in function that historian does not implement\n"
+        "  historian implements a subset of SQL. See\n"
+        "  _docs/spec.md §1.",
+        call.position,
+        (),
+    )
 
 
-def _call_error(call: FunctionCall, ctx: _Context, permission: int) -> BindError | None:
-    """Rule 2 of the walk: the one error *call* records before its
-    arguments are walked, or `None`. An unrecognised name first, then
-    the arity, then aggregate misuse - SQLite's order within one call
-    (issue #115): `WHERE foo(x) > 1` is "no such function", `WHERE
-    avg() = 1` is "wrong number of arguments to function avg()", never
-    the misuse. A misuse in a late clause is collected in
+def _collect_unsupported(call: FunctionCall, ctx: _Context) -> None:
+    """Keep the first unsupported built-in the walk meets in
+    `ctx.unsupported`: SQLite accepts the call, so it is no error of the
+    walk, and it is reported only after every error SQLite raises."""
+    if not ctx.unsupported:
+        ctx.unsupported.append(_unsupported_error(call))
+
+
+def _aggregate_call_error(call: FunctionCall, ctx: _Context, permission: int) -> BindError | None:
+    """The error of an aggregate call (right name, right argument
+    count) at *permission*, or `None` where it is accepted. An aggregate
+    accepted where it stands that historian does not implement is
+    collected as unsupported. A misuse in a late clause is collected in
     `ctx.late_misuse` instead of recorded."""
-    if ascii_fold(call.name) not in _AGGREGATE_NAMES:
-        return BindError(f"no such function: {call.name}", call.position, tuple(sorted(_AGGREGATE_NAMES)))
-    arity_error = _arity_error(call)
-    if arity_error is not None:
-        return arity_error
     if permission == _AGG_CLAUSE:
         return _clause_misuse(call, ctx)
     if permission == _AGG_NESTED:
@@ -519,15 +537,42 @@ def _call_error(call: FunctionCall, ctx: _Context, permission: int) -> BindError
         )
     if permission == _AGG_LATE:
         _collect_late(_clause_misuse(call, ctx), ctx)
+    elif not _is_implemented(call):
+        _collect_unsupported(call, ctx)
+    return None
+
+
+def _call_error(call: FunctionCall, ctx: _Context, permission: int) -> BindError | None:
+    """Rule 2 of the walk: the one error *call* records before its
+    arguments are walked, or `None`. What the call is decided by the
+    table of SQLite's built-in functions (`classify`; `f(*)` has no
+    argument): an unrecognised name first, then the argument count,
+    then misuse - SQLite's order within one call (issue #115): `WHERE
+    foo(x) > 1` is "no such function", `WHERE avg() = 1` is "wrong number
+    of arguments to function avg()", never the misuse. A window-only
+    function is a misuse wherever it stands (no `OVER` is ever
+    accepted). A scalar is no error of the walk: it is collected as
+    unsupported."""
+    kind = classify(call.name, call_argument_count(call))
+    if kind == NO_SUCH_FUNCTION:
+        return BindError(f"no such function: {call.name}", call.position, tuple(sorted(_IMPLEMENTED_AGGREGATES)))
+    if kind == WRONG_COUNT:
+        return BindError(f"wrong number of arguments to function {call.name}()", call.position, ())
+    if kind == WINDOW:
+        return BindError(f"misuse of window function {call.name}()", call.position, ())
+    if kind == AGGREGATE:
+        return _aggregate_call_error(call, ctx, permission)
+    _collect_unsupported(call, ctx)
     return None
 
 
 def _argument_permission(call: FunctionCall, permission: int) -> int:
     """The aggregate permission inside *call*'s arguments: an aggregate
     call accepted where it stands (allowed, or collected late) allows
-    none in its arguments; any other call - unknown, wrong arity, or
-    itself a misuse - leaves the permission as it was, as SQLite does."""
-    if permission in (_AGG_ALLOWED, _AGG_LATE) and _is_aggregate_call(call):
+    none in its arguments; any other call - unknown, wrong arity, a
+    scalar, or itself a misuse - leaves the permission as it was, as
+    SQLite does."""
+    if permission in (_AGG_ALLOWED, _AGG_LATE) and is_aggregate_call(call):
         return _AGG_NESTED
     return permission
 

@@ -78,7 +78,10 @@ NULL`, arithmetic, string concatenation, `CASE`.
 Aggregates: `count`, `sum`, `avg`, `min`, `max`.
 
 Scalar functions: a deliberately small set, chosen when the queries
-need them rather than up front.
+need them rather than up front. None is chosen yet. historian still
+knows every function name SQLite has (§3, "Errors"), so a call to a
+built-in it does not implement is reported as that, never as an
+unknown name.
 
 **Semantics follow SQLite exactly**, including three-valued logic with
 `NULL`, type affinity, and comparison coercion. Where this specification
@@ -365,6 +368,8 @@ src/historian/
   sql/bind_clauses.py  per-clause binding: ordinals, LIMIT/OFFSET,
                    GROUP BY, ORDER BY, the select list
   sql/grouped.py   the grouped and DISTINCT narrowing checks
+  sql/sqlite_functions.py  SQLite's built-in function names and the
+                   argument counts each accepts, from the oracle
   sql/walk.py      shared expression walks: children, rebuild, shape
                    equality, aggregate detection; BoundColumnRef
   plan/nodes.py    operator tree definitions
@@ -1148,7 +1153,9 @@ Four kinds, all of them the user's fault and none of them tracebacks:
   is available.
 - **Unsupported grammar** says the feature is not supported and points
   at the non-goals in §1. A query using a window function gets told
-  window functions are out of scope, not a syntax error.
+  window functions are out of scope, not a syntax error. So does a
+  call to a SQLite built-in function that historian does not
+  implement (below).
 - **Aggregate misuse** covers a `FunctionCall` that is structurally
   illegal regardless of what it names or what data it would touch -
   an aggregate call nested inside another aggregate call's arguments,
@@ -1201,8 +1208,12 @@ walk does after an error depends on the node it meets:
    not records `no such column` and ABORTs.
 2. A function call records at most one error of its own before its
    arguments: aggregate misuse if it is an aggregate (right name,
-   right argument count) where none is allowed, else `no such
-   function`, else `wrong number of arguments`. Then it walks its
+   right argument count) where none is allowed, `misuse of window
+   function` if it is a window-only function (right name, right
+   argument count) with no `OVER`, else `no such function`, else
+   `wrong number of arguments`. What the call is, is decided by the
+   table of SQLite's built-in functions (below), not by whether
+   historian implements it. Then it walks its
    arguments left to right, stopping at the first ABORT, and returns
    normally. Inside an aggregate's arguments no aggregate is allowed,
    so a nested one records its misuse where it stands, and so does a
@@ -1237,14 +1248,47 @@ not recorded during the walk: they are raised after it, if nothing
 was recorded. An aggregate-misuse message keeps historian's wording
 (#102) and names the clause the call was found in.
 
-Accepted difference: historian implements none of SQLite's built-in
-scalar functions (§1), so a call to one - `abs`, `length`, the
-two-argument `max`, and so on - is `no such function` to historian
-(the two-argument `max`/`min`, a wrong argument count) wherever it
-stands, where SQLite accepts the call or reports something else. This
-includes `LIMIT abs(2)`, which SQLite accepts and historian rejects
-with `no such function: abs`. #183 tells SQLite's built-ins apart
-from names SQLite does not have.
+The table of SQLite's built-in functions. `sql/sqlite_functions.py`
+holds every function name the pinned SQLite (3.50.4) lists in `PRAGMA
+function_list`, with, for each, the argument counts it accepts and
+what it is: a scalar, an aggregate, an aggregate and a scalar
+(`max` and `min`, by argument count), or a window-only function
+(`row_number`, `rank` and the rest that SQLite will not run without
+`OVER`). Names compare ASCII case-insensitively and a message keeps
+the spelling the query used, as SQLite's does. The table is
+data copied from the oracle, not typed in: a test rebuilds it from
+the live oracle and fails on any difference, so a change of the
+pinned SQLite cannot leave it stale. It lists what the pinned
+build has, extension functions included (`json_*`, `fts5`,
+`geopoly_*`, `rtree*`), because SQLite answers for those too.
+
+A call, by name and argument count (`*` counts as none: SQLite
+sees `f(*)` as `f()`, measured for every name), is one of:
+not in the table (`no such function`); in the table with a count it
+does not accept (`wrong number of arguments`); an aggregate; a
+window-only function; or a scalar. The first two and the aggregate
+and window misuse are recorded in the walk above exactly as the
+five aggregates' errors are. Every other call - a scalar, an
+aggregate outside `count`/`sum`/`avg`/`min`/`max` used where SQLite
+allows one, the scalar `max`/`min` - is one SQLite accepts and
+historian does not implement. historian rejects it with "unsupported
+grammar" wording naming the function and pointing at §1, as a late
+rejection of its own: not recorded in the walk, raised after every
+error SQLite raises, in the same place as the literal-only
+`LIMIT`, and first among historian's own rejections (the bare column
+that is not a `GROUP BY` key, the `SELECT DISTINCT ... ORDER BY`
+key, the literal-only `LIMIT`/`OFFSET`), because none of those can
+be judged for a query that cannot run. When a statement has more
+than one such call, the one reported is the first in the order the
+clauses are resolved, left to right. That `LIMIT abs(2)` fails is an
+accepted difference - SQLite accepts it and historian will not until
+`abs` exists - but it now fails with a message that says so.
+
+An aggregate in the table counts as an aggregate for every rule that
+asks whether a query is an aggregate query or whether a call may stand
+where it is: `total(x)` in `WHERE` is a misuse, `SELECT total(x) FROM
+blame HAVING ...` is an aggregate query, and the scalar `max(x, y)` is
+not an aggregate at all.
 
 Do not invent runtime type errors. SQLite is permissive - comparing a
 string to an integer is a valid comparison with a defined answer, not
@@ -1485,6 +1529,9 @@ tests/
   differential/
     conftest.py           the harness
     test_blame.py         hand-written cases
+    test_sqlite_functions.py  the function table vs the live oracle
+    sqlite_functions_probe.py  rebuilds that table from the oracle
+    test_builtin_functions.py  built-in calls vs SQLite, and the sweep
     test_regressions.py   shrunk fuzzer findings, seed in a comment
   pushdown/
     test_blame_pushdown.py

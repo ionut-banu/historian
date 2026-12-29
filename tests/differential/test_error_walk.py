@@ -107,12 +107,13 @@ def test_issue_table(tiny_repo, empty_conn, query, expected):
     _assert_same_error(empty_conn, tiny_repo, query)
 
 
-def test_limit_of_a_builtin_historian_does_not_have_is_still_rejected(tiny_repo, empty_conn):
+def test_limit_of_a_builtin_historian_does_not_implement_is_rejected_as_such(tiny_repo, empty_conn):
     """The accepted difference (#183): SQLite accepts `LIMIT abs(2)`;
-    historian knows no `abs` and reports it as an unknown function."""
+    historian knows `abs` is a SQLite built-in it does not implement
+    and says so, instead of `no such function: abs`."""
     query = "SELECT path FROM blame LIMIT abs(2)"
     empty_conn.execute(query)
-    with pytest.raises(BindError, match=r"^no such function: abs$"):
+    with pytest.raises(BindError, match=r"^abs\(\) is a SQLite built-in function that historian does not implement\n"):
         run_historian(query, tiny_repo)
 
 

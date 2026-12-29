@@ -69,9 +69,11 @@ def empty_conn():
 
 
 def _oracle(conn, query: str) -> str | None:
-    """SQLite's error for *query*, or `None` when it accepts it."""
+    """SQLite's error for *query*, or `None` when it accepts it: asked
+    of `EXPLAIN`, which prepares the statement and never runs it, so
+    only the errors historian reports at bind time can come back."""
     try:
-        conn.execute(query)
+        conn.execute("EXPLAIN " + query)
     except sqlite3.OperationalError as error:
         return str(error)
     return None
@@ -106,7 +108,7 @@ def _compare(conn, query: str, written: str | None = None, implemented: bool = F
         if written is not None and _is_unsupported(got, written):
             return None
         return f"sqlite accepts it; historian: {got!r}, expected the unsupported-function error for {written}\n  {query}"
-    if expected.startswith("second argument to likelihood()"):
+    if expected.lower().startswith("second argument to likelihood()"):
         return None  # #204: SQLite's own prepare-time check, not implemented
     if got is None:
         return f"historian accepted it, sqlite: {expected}\n  {query}"
@@ -207,7 +209,7 @@ _UNSUPPORTED_CASES = [
     ("SELECT abs(path) FROM blame WHERE 0", "abs"),
     ("SELECT path FROM blame WHERE 0 LIMIT abs(1)", "abs"),
     # The first in resolution order is named.
-    ("SELECT path FROM blame WHERE abs(line_no) > 1 LIMIT length(path)", "length"),
+    ("SELECT path FROM blame WHERE abs(line_no) > 1 LIMIT length('ab')", "length"),
     ("SELECT length(path), abs(line_no) FROM blame", "length"),
     ("SELECT path FROM blame WHERE length(path) > abs(line_no)", "length"),
     ("SELECT count(*) FROM blame GROUP BY path HAVING abs(count(*)) > 1 ORDER BY length(path)", "abs"),
@@ -321,10 +323,10 @@ def _oracle_names() -> list[str]:
     return [name for name in names if name not in ("load_extension", "fts3_tokenizer")]
 
 
-#: The argument lists swept: 0 to 4 arguments, and `*`. No built-in
-#: wants a minimum above four (`test_sqlite_functions.py` checks the
-#: table).
-_ARGUMENT_LISTS = [", ".join(_POOL[:count]) for count in range(5)] + ["*"]
+#: The argument lists swept: 0 to 7 arguments, and `*`. No built-in
+#: wants a minimum above seven (`geopoly_xform` wants seven;
+#: `test_sqlite_functions.py` checks the table).
+_ARGUMENT_LISTS = [", ".join(_POOL[:count]) for count in range(8)] + ["*"]
 
 
 def _sweep_cases(name: str) -> list[tuple[str, str, bool]]:
@@ -344,7 +346,7 @@ _NAMES = _oracle_names()
 
 def test_the_sweep_size():
     assert len(_NAMES) == 164
-    assert sum(len(_sweep_cases(name)) for name in _NAMES) == 164 * 2 * 6 * 4
+    assert sum(len(_sweep_cases(name)) for name in _NAMES) == 164 * 2 * 9 * 4
 
 
 @pytest.mark.parametrize("name", _NAMES)

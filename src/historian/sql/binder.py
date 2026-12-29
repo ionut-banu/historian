@@ -76,6 +76,10 @@ query (`tests/differential/test_error_order.py`), the order is:
    the `ORDER BY` of a non-aggregate one (`_Context.late_misuse`).
    "Aggregate query" means `GROUP BY` is written or the select list
    contains an aggregate call.
+   Then, still not an error SQLite raises: the first call to a SQLite
+   built-in function that historian does not implement, in the order
+   above (#183) - a scalar, the scalar `max(x, y)`, an aggregate
+   other than `count`/`sum`/`avg`/`min`/`max`.
 10. historian's own rejections of queries SQLite accepts, in this
     order: the bare column with an aggregate or not a `GROUP BY` key
     in the select list, in `HAVING`, in `ORDER BY`; the `SELECT
@@ -260,12 +264,20 @@ def _step7_order_by(
     return _bind_order_by(stmt.order_by, order_ctx, items)
 
 
-def _step9_late_misuse(late_misuse: list[BindError]) -> None:
-    """Step 9: the late aggregate misuse: an aggregate call in the
-    WHERE of an aggregate query, or in the ORDER BY of a non-aggregate
-    one."""
+def _step9_late_errors(late_misuse: list[BindError], ctx: _Context) -> None:
+    """Step 9: what is raised after every clause. First the late
+    aggregate misuse - an aggregate call in the WHERE of an aggregate
+    query, or in the ORDER BY of a non-aggregate one - which is SQLite's.
+    Then, still after every error SQLite raises, a call SQLite accepts
+    and historian does not implement (#183): the first the walk met -
+    LIMIT/OFFSET, the select list, HAVING, WHERE, ORDER BY, GROUP BY, the
+    order the clauses were bound in. It is historian's own rejection, so
+    it comes before the other ones (step 10), none of which can be judged
+    for a query that cannot run."""
     if late_misuse:
         raise late_misuse[0]
+    if ctx.unsupported:
+        raise ctx.unsupported[0]
 
 
 # Step 10: historian's own rejections of queries SQLite accepts, after
@@ -385,7 +397,7 @@ def bind(stmt: SelectStatement, catalog: dict[str, Schema]) -> BoundSelectStatem
     # 8. GROUP BY (#69): last of the clauses, ordinal or named, alias
     # fallback on, column-first.
     bound_group_by = _bind_group_by(stmt.group_by, ctx, items)
-    _step9_late_misuse(late_misuse)
+    _step9_late_errors(late_misuse, ctx)
     _step10a_grouped_narrowing(items, bound_having, bound_order_by, bound_group_by, aggregate_query)
     _step10b_distinct_order_by(stmt, items, bound_order_by)
     bound_limit, bound_offset = _step10c_limit_offset_literals(stmt)

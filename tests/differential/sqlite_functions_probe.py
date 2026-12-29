@@ -144,10 +144,11 @@ def render(rows: tuple[FunctionRow, ...], version: str) -> str:
         "FUNCTIONS: tuple[FunctionRow, ...] = (",
     ]
     for row in rows:
-        forms = "".join(f"CountForm({f.min_args}, {f.max_args}, {_KIND_NAMES[f.kind]}), " for f in row.forms)
-        forms = f"({forms.rstrip()})"
-        narg = "(" + ", ".join(str(n) for n in row.narg) + ("," if len(row.narg) == 1 else "") + ")"
-        lines.append(f"    FunctionRow({row.name!r}, {narg}, {forms}),")
+        forms = ", ".join(f"CountForm({f.min_args}, {f.max_args}, {_KIND_NAMES[f.kind]})" for f in row.forms)
+        forms = forms + "," if len(row.forms) == 1 else forms
+        narg = ", ".join(str(n) for n in row.narg)
+        narg = narg + "," if len(row.narg) == 1 else narg
+        lines.append(f'    FunctionRow("{row.name}", ({narg}), ({forms})),')
     lines.append(")")
     lines.append(END)
     return "\n".join(lines)

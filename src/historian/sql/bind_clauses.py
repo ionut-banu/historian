@@ -119,8 +119,8 @@ def _bind_limit_offset(expr: Expr, clause: str) -> int:
     a column reference, an unknown function or an aggregate call here
     has already been reported by `_resolve_limit_offset`, at LIMIT's
     own turn, so what reaches this rejection is a shape SQLite accepts
-    (or, until #183, a call to one of SQLite's built-in functions,
-    which historian reports as unknown)."""
+    (a call to one of SQLite's built-in functions never does: it is
+    rejected at step 9, by name, #183)."""
     value = _ordinal_value(expr)
     if value is None:
         raise BindError(

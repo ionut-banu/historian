@@ -125,7 +125,7 @@ def test_classify_the_kinds_by_count():
     assert table.classify("coalesce", 2) == table.SCALAR
 
 
-def test_no_function_wants_more_than_four_arguments():
-    """The conformance sweep in `test_builtin_functions.py` runs 0 to 4
+def test_no_function_wants_more_than_seven_arguments():
+    """The conformance sweep in `test_builtin_functions.py` runs 0 to 7
     arguments, which reaches the first accepted count of every name."""
-    assert max(form.min_args for row in table.FUNCTIONS for form in row.forms) <= 4
+    assert max(form.min_args for row in table.FUNCTIONS for form in row.forms) <= 7

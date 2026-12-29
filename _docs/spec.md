@@ -1262,7 +1262,8 @@ pinned SQLite cannot leave it stale. It lists what the pinned
 build has, extension functions included (`json_*`, `fts5`,
 `geopoly_*`, `rtree*`), because SQLite answers for those too.
 
-A call, by name and argument count (`*` counts as one), is one of:
+A call, by name and argument count (`*` counts as none: SQLite
+sees `f(*)` as `f()`, measured for every name), is one of:
 not in the table (`no such function`); in the table with a count it
 does not accept (`wrong number of arguments`); an aggregate; a
 window-only function; or a scalar. The first two and the aggregate
@@ -1529,6 +1530,8 @@ tests/
     conftest.py           the harness
     test_blame.py         hand-written cases
     test_sqlite_functions.py  the function table vs the live oracle
+    sqlite_functions_probe.py  rebuilds that table from the oracle
+    test_builtin_functions.py  built-in calls vs SQLite, and the sweep
     test_regressions.py   shrunk fuzzer findings, seed in a comment
   pushdown/
     test_blame_pushdown.py

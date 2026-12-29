@@ -43,12 +43,21 @@ Layout
   becomes a REAL calls it. Stdlib only and imports nothing from
   `historian`, like `ascii.py`, so the parser and the evaluator can
   both use it.
+- `src/historian/sql/sqlite_functions.py` - the table of SQLite
+  3.50.4's built-in functions: every name, the argument counts it
+  accepts and whether a call is a scalar, an aggregate or window-only,
+  with `classify(name, count)`. Committed data generated from the
+  oracle (`uv run python -m tests.differential.sqlite_functions_probe
+  --write`; `tests/differential/test_sqlite_functions.py` fails if it
+  drifts). Stdlib only and imports nothing from `historian`, like
+  `ascii.py`.
 - `src/historian/sql/walk.py` - the shared expression-tree walks: a
   node's children, rebuilding a node around new children, shape
   equality, `contains_aggregate`, the aggregate-query predicate, and
   `BoundColumnRef`. Adding a field to an expression node is one edit
   here, and `tests/test_walk.py` fails until it is made. Imports only
-  the stdlib, `historian.ascii`, `sql/ast.py` and `sql/lexer.py`.
+  the stdlib, `historian.ascii`, `sql/ast.py`, `sql/lexer.py` and
+  `sql/sqlite_functions.py`.
 - `src/historian/sql/binder.py` - `bind()` and one plain function per
   step of the documented resolution order; re-exports the public
   names. Imports the four modules below, which are layered, each

@@ -2165,12 +2165,11 @@ def test_limit_rejects_null():
 
 
 def test_limit_rejects_function_call():
-    """SQLite accepts `LIMIT abs(-2)`. Since #144 LIMIT goes through the
-    same walk as every other expression, where every function but the
-    five aggregates is unknown, so this is `no such function: abs`
-    rather than the literal-only rejection - the accepted difference
-    #183 removes, by telling SQLite's built-ins from unknown names."""
-    with pytest.raises(BindError, match=r"^no such function: abs$"):
+    """SQLite accepts `LIMIT abs(-2)`. LIMIT goes through the same walk
+    as every other expression (#144), where `abs` is a SQLite built-in
+    historian does not implement (#183): rejected late, naming the
+    function, not `no such function: abs`."""
+    with pytest.raises(BindError, match=r"^abs\(\) is a SQLite built-in function that historian does not implement\n"):
         _bind("SELECT path FROM blame LIMIT abs(-2)")
 
 

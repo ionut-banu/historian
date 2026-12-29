@@ -4608,16 +4608,16 @@ def test_too_deep_expression_is_rejected_by_both(tiny_repo, query):
 
 def test_abs_of_a_999_term_chain_is_within_the_limit(tiny_repo):
     """The accepted half of the `abs(` boundary pair: SQLite answers it,
-    and historian gets past the height check and fails where it always
-    has for `abs` - binding, since no scalar function is implemented -
-    not with the depth error."""
+    and historian gets past the height check and fails at binding, since
+    no scalar function is implemented (#183: as an unsupported built-in,
+    not `no such function`) - not with the depth error."""
     query = f"SELECT abs({_chain(999)}) FROM blame"
     conn = load_unfiltered(BlameScan, tiny_repo, BLAME_SCHEMA, "blame")
     try:
         assert conn.execute(query).fetchall() == [(999,)] * 3
     finally:
         conn.close()
-    with pytest.raises(BindError, match="no such function: abs"):
+    with pytest.raises(BindError, match=r"^abs\(\) is a SQLite built-in function that historian does not implement"):
         run_historian(query, tiny_repo)
 
 

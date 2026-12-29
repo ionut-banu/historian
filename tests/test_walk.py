@@ -404,8 +404,9 @@ def _col(offset: int = 0) -> BoundColumnRef:
 
 def test_contains_aggregate_finds_a_call_in_any_child_slot():
     """Every child slot is looked into. `FunctionCall` is left out: it
-    is an aggregate call itself, whatever its arguments."""
-    assert contains_aggregate(_build(FunctionCall, _Sentinels())[0]) is True
+    is an aggregate call itself, whatever its arguments (here one the
+    table says is an aggregate: `count`, with the right count)."""
+    assert contains_aggregate(_count()) is True
     for cls, index in _CHILD_CASES:
         if cls is FunctionCall:
             continue
@@ -414,6 +415,35 @@ def test_contains_aggregate_finds_a_call_in_any_child_slot():
         replaced = list(kids)
         replaced[index] = BinaryOp(op=Operator.ADD, left=_col(), right=_count(), position=_POS)
         assert contains_aggregate(with_children(node, replaced)) is True, (cls, index)
+
+
+def _call(name: str, count: int) -> FunctionCall:
+    return FunctionCall(name=name, args=tuple(_col(i) for i in range(count)), position=_POS)
+
+
+def test_contains_aggregate_asks_the_table_of_sqlite_functions():
+    """#183: any aggregate of the table counts, by argument count; the
+    scalar `max(x, y)`, a scalar and a window-only function do not."""
+    assert contains_aggregate(_call("total", 1)) is True
+    assert contains_aggregate(_call("GROUP_CONCAT", 1)) is True
+    assert contains_aggregate(_call("max", 1)) is True
+    assert contains_aggregate(_call("max", 2)) is False
+    assert contains_aggregate(_call("min", 3)) is False
+    assert contains_aggregate(_call("abs", 1)) is False
+    assert contains_aggregate(_call("row_number", 0)) is False
+    assert contains_aggregate(_call("nofn", 1)) is False
+    assert contains_aggregate(BinaryOp(op=Operator.ADD, left=_col(), right=_call("total", 1), position=_POS)) is True
+
+
+def test_is_aggregate_query_with_a_scalar_max_or_a_total():
+    assert is_aggregate_query((), [_call("max", 2)]) is False
+    assert is_aggregate_query((), [_call("total", 1)]) is True
+
+
+def test_call_argument_count_counts_a_star_as_no_argument():
+    assert walk.call_argument_count(_count()) == 0
+    assert walk.call_argument_count(_call("abs", 1)) == 1
+    assert walk.call_argument_count(_call("max", 2)) == 2
 
 
 def test_contains_aggregate_rejects_an_unbound_tree():

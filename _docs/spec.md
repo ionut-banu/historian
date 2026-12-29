@@ -1191,8 +1191,9 @@ non-aggregate query an aggregate call in `WHERE` is reported at
 are taken left to right, and an integer term below 1 or above 65535
 is rejected at its own turn; any other out-of-range ordinal comes
 after every term's name errors, and in `GROUP BY` an ordinal before an
-aggregate key (`_docs/decisions.md`, 2026-10-07, #144). historian's
-own rejections of queries SQLite accepts - the bare column that is
+aggregate key, and an aggregate key before an alias reached inside a
+larger `GROUP BY` term (`_docs/decisions.md`, 2026-10-07, #144 and
+2026-12-29, #184). historian's own rejections of queries SQLite accepts - the bare column that is
 neither a `GROUP BY` key nor inside an aggregate, the `SELECT
 DISTINCT ... ORDER BY` key, a `LIMIT`/`OFFSET` that is not a literal
 integer - come after every error SQLite raises, so they never hide
@@ -1247,6 +1248,30 @@ BY` key, an out-of-range ordinal) and historian's own rejections are
 not recorded during the walk: they are raised after it, if nothing
 was recorded. An aggregate-misuse message keeps historian's wording
 (#102) and names the clause the call was found in.
+
+A `GROUP BY` term is judged whole before it is walked (#184). Once
+parentheses are stripped, a term that is a bare name or an integer
+literal is an aggregate key if it stands for an aggregate - an alias
+naming one (when no real column has the name) or an ordinal pointing
+at one - and so is any term with an aggregate call written in it,
+anywhere: all of them report `aggregate functions are not allowed in
+the GROUP BY clause`. An alias naming an aggregate reached inside a
+larger term (`+c`, `c + 1`, `abs(c)`, `c IS NULL`, `c IN (1, 2)`,
+`+(c)`, `(+c)`), with no aggregate call written in the term, is not
+an aggregate key: SQLite says `misuse of aggregate: count()`, and
+historian reports an aggregate misuse with the wording of #102,
+`misuse of aggregate: aliased column c refers to an aggregate call,
+which is not allowed here`, at the alias reference. Like the aggregate
+key it is not recorded in the walk, and it ranks below it. Within a
+`GROUP BY` clause the order is: a name, function or arity error
+(recorded, the last one winning, as above); an out-of-range ordinal;
+an aggregate key; the alias misuse, of which the last one in clause
+order is reported (`GROUP BY +c, +d` reports `d`'s); historian's own
+rejections. The alias misuse is raised at `GROUP BY`'s turn, so it
+comes before the aggregate call in the `WHERE` of an aggregate query
+that is reported after `GROUP BY`. A real column of the alias's name
+wins in `GROUP BY` as everywhere but `ORDER BY`, and then there is
+nothing to report.
 
 The table of SQLite's built-in functions. `sql/sqlite_functions.py`
 holds every function name the pinned SQLite (3.50.4) lists in `PRAGMA

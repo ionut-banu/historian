@@ -619,6 +619,143 @@ def test_group_by_aggregate_error_position(sql, column, offset):
     assert error.position == Position(line=1, column=column, offset=offset)
 
 
+# --- An alias naming an aggregate inside a larger GROUP BY term (#184) -------
+#
+# SQLite says `misuse of aggregate: count()` for the term that reaches
+# the alias inside something larger, and the GROUP BY message only for
+# the term that is the aggregate whole. Positions are the alias
+# reference's own, counted by hand (`_MISUSE_C` / `_MISUSE_D`).
+
+_MISUSE_C = (
+    "misuse of aggregate: aliased column c refers to an aggregate call, which is not allowed here"
+)
+_MISUSE_D = (
+    "misuse of aggregate: aliased column d refers to an aggregate call, which is not allowed here"
+)
+_TWO_ALIASES = "SELECT count(*) AS c, sum(line_no) AS d FROM blame GROUP BY "
+
+
+@pytest.mark.parametrize(
+    ("sql", "message", "position"),
+    [
+        (
+            "SELECT count(*) AS c FROM blame GROUP BY +c",
+            _MISUSE_C,
+            Position(line=1, column=43, offset=42),
+        ),
+        (
+            _TWO_ALIASES + "+c, +d",
+            _MISUSE_D,
+            Position(line=1, column=66, offset=65),
+        ),
+        (
+            _TWO_ALIASES + "+d, +c",
+            _MISUSE_C,
+            Position(line=1, column=66, offset=65),
+        ),
+        (
+            "SELECT count(*) AS c, path FROM blame GROUP BY path, (c) + 0",
+            _MISUSE_C,
+            Position(line=1, column=55, offset=54),
+        ),
+    ],
+    ids=["plus-alias", "last-of-two-is-d", "last-of-two-is-c", "parenthesised-in-sum"],
+)
+def test_group_by_alias_inside_larger_term_is_a_misuse(sql, message, position):
+    error = _bind_error(sql)
+    assert str(error) == message
+    assert error.position == position
+    assert error.available == ()
+
+
+# One term holding two alias references: SQLite names the LAST one in
+# the text, for every term shape (measured on 3.50.4: `c + d` and
+# `path BETWEEN c AND d` say `sum()`, `d + c` and `path BETWEEN d AND
+# c` say `count()`). `c` aliases count(*), `d` aliases sum(line_no).
+@pytest.mark.parametrize(
+    ("sql", "message", "position"),
+    [
+        (_TWO_ALIASES + "c + d", _MISUSE_D, Position(line=1, column=65, offset=64)),
+        (_TWO_ALIASES + "d + c", _MISUSE_C, Position(line=1, column=65, offset=64)),
+        (_TWO_ALIASES + "path BETWEEN c AND d", _MISUSE_D, Position(line=1, column=80, offset=79)),
+        (_TWO_ALIASES + "path BETWEEN d AND c", _MISUSE_C, Position(line=1, column=80, offset=79)),
+        (_TWO_ALIASES + "1 BETWEEN d AND c", _MISUSE_C, Position(line=1, column=77, offset=76)),
+        (_TWO_ALIASES + "1 BETWEEN c AND d", _MISUSE_D, Position(line=1, column=77, offset=76)),
+        (_TWO_ALIASES + "c BETWEEN d AND 1", _MISUSE_D, Position(line=1, column=71, offset=70)),
+        (_TWO_ALIASES + "c IN (d)", _MISUSE_D, Position(line=1, column=67, offset=66)),
+        (_TWO_ALIASES + "d IN (c)", _MISUSE_C, Position(line=1, column=67, offset=66)),
+        (_TWO_ALIASES + "max(c, d)", _MISUSE_D, Position(line=1, column=68, offset=67)),
+        (_TWO_ALIASES + "max(d, c)", _MISUSE_C, Position(line=1, column=68, offset=67)),
+        (_TWO_ALIASES + "c || d", _MISUSE_D, Position(line=1, column=66, offset=65)),
+        (_TWO_ALIASES + "d || c", _MISUSE_C, Position(line=1, column=66, offset=65)),
+    ],
+    ids=[
+        "plus-cd", "plus-dc", "between-operand-cd", "between-operand-dc",
+        "between-lower-dc", "between-lower-cd", "between-upper-d-then-literal",
+        "in-cd", "in-dc", "max-cd", "max-dc", "concat-cd", "concat-dc",
+    ],
+)
+def test_group_by_two_aliases_in_one_term_names_the_last(sql, message, position):
+    error = _bind_error(sql)
+    assert str(error) == message
+    assert error.position == position
+
+
+# Known wrong, out of scope here: `bind_expr._visit_is_column` walks an
+# IS term's operands in the wrong order, so historian names the first
+# alias. Follow-up: #206.
+@pytest.mark.xfail(strict=True, reason="IS names the first alias, SQLite the last: #206")
+@pytest.mark.parametrize(
+    ("sql", "message", "position"),
+    [
+        (_TWO_ALIASES + "c IS d", _MISUSE_D, Position(line=1, column=66, offset=65)),
+        (_TWO_ALIASES + "d IS c", _MISUSE_C, Position(line=1, column=66, offset=65)),
+        (_TWO_ALIASES + "c IS NOT d", _MISUSE_D, Position(line=1, column=70, offset=69)),
+    ],
+    ids=["is-cd", "is-dc", "is-not-cd"],
+)
+def test_group_by_two_aliases_in_an_is_term_names_the_last(sql, message, position):
+    error = _bind_error(sql)
+    assert str(error) == message
+    assert error.position == position
+
+
+@pytest.mark.parametrize(
+    ("sql", "position"),
+    [
+        ("SELECT count(*) AS c FROM blame GROUP BY c", Position(line=1, column=42, offset=41)),
+        ("SELECT count(*) AS c FROM blame GROUP BY (c)", Position(line=1, column=43, offset=42)),
+        ("SELECT count(*) AS c FROM blame GROUP BY ((c))", Position(line=1, column=44, offset=43)),
+        ("SELECT count(*) AS c FROM blame GROUP BY 1", Position(line=1, column=42, offset=41)),
+        ("SELECT count(*) AS c FROM blame GROUP BY +c, 1", Position(line=1, column=46, offset=45)),
+        ("SELECT count(*) AS c FROM blame GROUP BY +c, count(*)", Position(line=1, column=46, offset=45)),
+        ("SELECT count(*) AS c FROM blame GROUP BY count(*) + c", Position(line=1, column=42, offset=41)),
+    ],
+    ids=["bare", "parenthesised", "double-parenthesised", "ordinal", "ordinal-after", "call-after", "call-and-alias"],
+)
+def test_group_by_aggregate_whole_is_still_the_group_by_message(sql, position):
+    error = _bind_error(sql)
+    assert str(error) == "aggregate functions are not allowed in the GROUP BY clause"
+    assert error.position == position
+
+
+def test_group_by_alias_misuse_ranks_below_the_range_error():
+    error = _bind_error("SELECT count(*) AS c FROM blame GROUP BY +c, 99")
+    assert str(error) == "2nd GROUP BY term out of range - should be between 1 and 1"
+    assert error.position == Position(line=1, column=46, offset=45)
+
+
+def test_group_by_alias_misuse_ranks_below_a_name_error():
+    error = _bind_error("SELECT count(*) AS c FROM blame GROUP BY +c, ghost")
+    assert str(error) == "no such column: ghost"
+    assert error.position == Position(line=1, column=46, offset=45)
+
+
+def test_group_by_real_column_of_the_alias_name_wins():
+    bound = _bind("SELECT sum(line_no) AS line_no FROM blame GROUP BY +line_no")
+    assert len(bound.group_by) == 1
+
+
 # --- Error positions in sql/bind_expr.py, binder.py, grouped.py (#167) -------
 #
 # Same rule as above: the start of the offending expression as the AST

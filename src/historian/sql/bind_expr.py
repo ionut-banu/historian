@@ -110,7 +110,14 @@ to see whether any row would actually reach the trouble:
   tree with `contains_aggregate`: inside an aggregate's arguments it
   is `sqlite3`'s "misuse of aliased aggregate c", recorded where the
   reference stands; in `WHERE` of an aggregate query it is collected
-  as a late misuse, like a call written there.
+  as a late misuse, like a call written there. In `GROUP BY` the
+  reference is not an error of the walk either way (#184): it is
+  collected in `_Context.alias_misuse`, and `sql/bind_clauses.py`
+  decides what it was reached in - a term that is the bare alias, an
+  ordinal or has an aggregate call written in it is an aggregate key
+  (the GROUP BY message); an alias reached only inside a larger term
+  (`+c`, `abs(c)`) is this same misuse, the last one in clause order,
+  raised at `GROUP BY`'s turn when no term is an aggregate key.
 
 
 `WHERE` resolving a select-list alias
@@ -257,6 +264,13 @@ class _Context:
     #: WHERE of an aggregate query, or in the ORDER BY of a
     #: non-aggregate one. See `sql/binder.py`'s "Resolution order".
     late_misuse: list[BindError] | None = None
+    #: Issue #184: set only while binding `GROUP BY`. Every reference to
+    #: a select-list alias naming an aggregate that the walk meets
+    #: (where an aggregate is allowed, so no error of the walk) is
+    #: collected here as the misuse it would be elsewhere, in the order
+    #: met; `_reject_aggregate_keys` decides which term it was reached
+    #: in and raises the last one when no term is an aggregate key.
+    alias_misuse: list[BindError] | None = None
     #: Issue #144: the clause `reject_aggregates` is set for, named in
     #: the misuse message (`"WHERE"`, `"ORDER BY"`), so the message
     #: names the clause the call was found in. Empty for LIMIT/OFFSET,
@@ -408,8 +422,9 @@ def _bind_star(star: Star, ctx: _Context) -> list[BoundColumnRef]:
 # value per point of the walk, carried on each pending entry:
 #
 # - `_AGG_ALLOWED`: the select list, `GROUP BY`, `HAVING`, `ORDER BY` of
-#   an aggregate query. (An aggregate key in `GROUP BY` is rejected after
-#   the walk, by `sql/bind_clauses.py`.)
+#   an aggregate query. (An aggregate key in `GROUP BY`, and an alias of an
+#   aggregate reached inside a larger term, are rejected after the
+#   walk, by `sql/bind_clauses.py`, #184.)
 # - `_AGG_LATE`: allowed in the walk, but the call is collected in
 #   `ctx.late_misuse` and reported after every clause, if nothing else
 #   is: `WHERE` of an aggregate query, `ORDER BY` of a non-aggregate one.
@@ -451,6 +466,17 @@ def _clause_misuse(call: FunctionCall, ctx: _Context) -> BindError:
     return BindError(message, call.position, ())
 
 
+def _alias_misuse(ref: ColumnRef) -> BindError:
+    """#102's wording for a select-list alias naming an aggregate call,
+    reached where an aggregate is not allowed, at the reference."""
+    return BindError(
+        f"misuse of aggregate: aliased column {ref.name} refers to an aggregate call, "
+        "which is not allowed here",
+        ref.position,
+        (),
+    )
+
+
 def _aliased_aggregate_error(
     ref: ColumnRef, resolved: Expr, ctx: _Context, permission: int
 ) -> BindError | None:
@@ -464,16 +490,15 @@ def _aliased_aggregate_error(
     c", recorded where it stands; in a late clause (`WHERE c > 1` of an
     aggregate query) it is collected, as a call written there would
     be. `None` when there is nothing to record."""
-    if permission == _AGG_ALLOWED or not contains_aggregate(resolved):
+    if permission == _AGG_ALLOWED:
+        if ctx.alias_misuse is not None and contains_aggregate(resolved):
+            ctx.alias_misuse.append(_alias_misuse(ref))
+        return None
+    if not contains_aggregate(resolved):
         return None
     if permission == _AGG_NESTED:
         return BindError(f"misuse of aliased aggregate {ref.name}", ref.position, ())
-    error = BindError(
-        f"misuse of aggregate: aliased column {ref.name} refers to an aggregate call, "
-        "which is not allowed here",
-        ref.position,
-        (),
-    )
+    error = _alias_misuse(ref)
     if permission == _AGG_LATE:
         _collect_late(error, ctx)
         return None

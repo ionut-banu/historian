@@ -71,7 +71,9 @@ query (`tests/differential/test_error_order.py`), the order is:
    ordinal past the end of the select list.
 8. `GROUP BY`, terms left to right: every name error, and an integer
    term below 1 or above 65535 at its own turn; then an ordinal past
-   the end of the select list, then an aggregate key.
+   the end of the select list, then an aggregate key, then an alias
+   naming an aggregate reached inside a larger term (an aggregate
+   misuse, the last one in clause order, #184).
 9. Late: an aggregate call in the `WHERE` of an aggregate query, or in
    the `ORDER BY` of a non-aggregate one (`_Context.late_misuse`).
    "Aggregate query" means `GROUP BY` is written or the select list

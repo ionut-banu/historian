@@ -23,7 +23,7 @@ moves an answer fails loudly instead of quietly following it.
 Three parts: the issue's table, one hand-written group per rule and
 clause (with SQLite's one-element `IN` list of a constant, found by
 QA on round 1), and two generated sweeps - random expression trees
-placed in eleven statement shapes, the oracle deciding which are
+placed in twelve statement shapes, the oracle deciding which are
 rejected; the second mixes in one-element `IN` lists of a constant.
 """
 
@@ -404,12 +404,14 @@ def test_ordinal_rejected_at_its_turn(tiny_repo, empty_conn, query, expected):
 # --- The generated sweep -----------------------------------------------------
 #
 # Random expression trees up to three levels deep over the leaves and
-# nodes the rule names, each placed in eleven statement shapes: the
+# nodes the rule names, each placed in twelve statement shapes: the
 # issue's nine (a select item, the first of two, WHERE, HAVING, GROUP
 # BY, ORDER BY alone and as the second term, LIMIT with OFFSET, OFFSET
-# alone) and two more for the clauses where an aggregate is a late
-# error or an alias can name one (WHERE and ORDER BY of an aggregate
-# query with `count(*) AS c`). `c` is a leaf everywhere: an alias of an
+# alone) and three more for the clauses where an aggregate is a late
+# error or an alias can name one (WHERE, ORDER BY and GROUP BY of an
+# aggregate query with `count(*) AS c`; the GROUP BY one, with `c` as a
+# leaf of the tree, is #184's shape: an alias reached inside a larger
+# term). `c` is a leaf everywhere: an alias of an
 # aggregate where the shape declares it, an unknown column elsewhere.
 # The generator knows nothing of the rule: SQLite decides which
 # statements are rejected (prepare only, through EXPLAIN) and what each
@@ -540,6 +542,7 @@ SWEEP_SHAPES = (
     "SELECT path FROM blame LIMIT 1 OFFSET {t}",
     "SELECT count(*) AS c FROM blame WHERE {t}",
     "SELECT count(*) AS c FROM blame ORDER BY {t}",
+    "SELECT count(*) AS c FROM blame GROUP BY {t}",
 )
 
 _SWEEP_SEED = 144

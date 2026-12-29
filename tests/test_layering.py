@@ -179,3 +179,18 @@ def test_catalog_has_exactly_phase_1s_tables():
     from historian.catalog import TABLES
 
     assert set(TABLES) == {"blame"}
+
+
+def test_fold_imports_no_git_and_only_ast_and_walk_from_historian():
+    """`sql/fold.py` (issue #185) is a pure function over expression
+    nodes: it imports `sql/ast.py` and `sql/walk.py` (and what they
+    import) and no scan, no subprocess."""
+    code = (
+        "import historian.sql.fold, sys; "
+        "assert 'subprocess' not in sys.modules, 'subprocess'; "
+        "bad = sorted(m for m in sys.modules if m.startswith('historian') "
+        "and m.split('.')[1:2] in (['tables'], ['plan'], ['exec'], ['catalog'])); "
+        "assert not bad, bad"
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr

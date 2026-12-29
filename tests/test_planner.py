@@ -2121,8 +2121,7 @@ def test_a_function_call_stops_the_fold_and_the_folded_part_stays_as_one_term():
     bound, tree = _planned("SELECT count(*) FROM widgets GROUP BY path HAVING count(*) > 5 AND (1 = 0 AND 0) AND path > 'a'")
     assert _kinds(tree) == ["Project", "Filter", "Aggregate", "Filter", "Scan"]
     _project, kept, _aggregate, moved, _scan = _chain(tree)
-    folded = bound.having.left.right
-    assert isinstance(folded, And)
+    assert _is_literal_zero(bound.having.left.right)  # folded by the parser (#185)
     assert moved.predicate() is bound.having.right
     assert _is_literal_zero(kept.predicate().right)
     for having, guarded in (
@@ -2144,8 +2143,9 @@ def test_an_empty_in_over_a_call_is_false_and_its_operand():
     _project, kept, _aggregate, guard, moved, _scan = _chain(tree)
     empty_in, one_is_zero = bound.having.left, bound.having.right
     assert _is_literal_zero(kept.predicate())
-    assert walk.split_conjuncts(moved.predicate()) == [empty_in.left, one_is_zero]
-    assert guard.terms()[0] is empty_in.left and guard.terms()[1] is one_is_zero
+    # The parser left `0 AND x` (#185); `x` is `empty_in.right`.
+    assert walk.split_conjuncts(moved.predicate()) == [empty_in.right, one_is_zero]
+    assert guard.terms()[0] is empty_in.right and guard.terms()[1] is one_is_zero
     bound, _tree = _planned(f"SELECT count(*) FROM widgets GROUP BY path HAVING {_ERR} NOT IN () AND 1 = 0")
     moved, kept = planner._move_having_terms(bound)
     assert kept is None
@@ -2172,23 +2172,28 @@ def test_an_alias_is_a_plain_name_to_the_fold_and_its_own_expression_folds_alone
 
 
 def test_a_deep_having_chain_folds_without_recursion():
-    """A 5000-term `1 = 0 AND ... AND 0`, built by hand past the
-    parser's depth limit, folds to `0`; with a call at the end the
+    """A 5000-term `0 AND 1 = 0 AND ... AND 1 = 0` is folded by the
+    parser to `0` (its heights stay 1, #107); with a call at the end the
     folded prefix is a `0` that stays and the call's term moves."""
-    one_is_zero = lambda: _bin(Op.EQ, _lit(1), _lit(0))  # noqa: E731
-    having = one_is_zero()
-    for _ in range(_DEEP - 2):
-        having = And(having, one_is_zero(), _POS)
-    folded = And(having, _lit(0), _POS)
-    stmt = _stmt([_select_item(_col("path"))], group_by=(_col("path"),), having=folded)
-    tree = plan(stmt, Path("/nonexistent"), tables=_fake_tables(_FakeSource([])))
+    terms = " AND ".join(["0"] + ["1 = 0"] * (_DEEP - 1))
+    _b, tree = _planned(f"SELECT count(*) FROM widgets GROUP BY path HAVING {terms}")
     assert _kinds(tree) == ["Project", "Filter", "Aggregate", "Scan"]
-    like = Like(left=_lit("a"), pattern=_lit("a"), negated=False, position=_POS, escape=_lit("ab"))
-    stmt = _stmt([_select_item(_col("path"))], group_by=(_col("path"),), having=And(folded, like, _POS))
-    tree = plan(stmt, Path("/nonexistent"), tables=_fake_tables(_FakeSource([])))
+    _b, tree = _planned(f"SELECT count(*) FROM widgets GROUP BY path HAVING {terms} AND {_CONSTERR}")
     assert _kinds(tree) == ["Project", "Filter", "Aggregate", "ConstantGuard", "Filter", "Scan"]
-    assert _guard(tree).terms() == (like,)
+    assert _texts(_guard(tree).terms()) == [_CONSTERR]
     assert _is_literal_zero(_chain(tree)[1].predicate())
+
+
+def test_the_planner_does_not_fold_a_having_of_its_own():
+    """A tree the parser did not build is planned as it is (#185): the
+    `AND` of `1 = 0` and `0` is not turned into `0` here."""
+    having = And(_bin(Op.EQ, _lit(1), _lit(0)), _lit(0), _POS)
+    stmt = _stmt([_select_item(_col("path"))], group_by=(_col("path"),), having=having)
+    tree = plan(stmt, Path("/nonexistent"), tables=_fake_tables(_FakeSource([])))
+    assert not hasattr(planner, "_as_parsed")
+    # Folded, the whole `AND` would be the one term `0`, with no guard;
+    # unfolded, `1 = 0` is a term of its own and is guarded.
+    assert _texts(_guard(tree).terms()) == ["1 = 0"]
 
 
 # --- Expression constants and repeated passes (#179) ---------------------------

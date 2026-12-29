@@ -772,8 +772,10 @@ def test_in_empty_list():
     """`select 1 in ();` -> 0 (always false, not an error), confirmed
     against sqlite3 during grooming."""
     expr = _select_expr("SELECT a IN () FROM blame")
-    assert isinstance(expr, In)
-    assert expr.values == ()
+    # The parser folds it to the constant false, as SQLite's does (#185);
+    # `tests/test_fold.py` has the rest of that rule.
+    assert isinstance(expr, Literal)
+    assert expr.value == 0 and expr.ordinal_capable is False
 
 
 # --- Literal construction and the int64 boundary (issue #17) -------------

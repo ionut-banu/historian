@@ -111,6 +111,7 @@ def _fields(cls: type) -> list[tuple[str, str]]:
 _SAMPLES: dict[tuple[type, str], tuple[object, object]] = {
     (Literal, "value"): (1, 2),
     (Literal, "int64_min_spelling"): (False, True),
+    (Literal, "ordinal_capable"): (True, False),
     (ColumnRef, "table"): (None, "blame"),
     (ColumnRef, "name"): ("path", "line_no"),
     (BoundColumnRef, "offset"): (0, 1),

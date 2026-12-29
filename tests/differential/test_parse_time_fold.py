@@ -155,14 +155,23 @@ VALUE_TEMPLATES = [
     "SELECT count(*) FROM blame HAVING {e}",
     "SELECT path FROM blame GROUP BY path HAVING {e}",
     "SELECT path FROM blame ORDER BY ({e}) + 0",
-    "SELECT path FROM blame GROUP BY ({e}) + 0",
+    "SELECT count(*) FROM blame GROUP BY ({e}) + 0",
     "SELECT path FROM blame GROUP BY path ORDER BY ({e}) + 0",
 ]
+
+
+#: Expressions that keep a bare column after the fold. SQLite lets an
+#: aggregate query read one; historian's own rule (spec §3) rejects it,
+#: so the aggregate-query templates skip them.
+_KEEPS_A_BARE_COLUMN = {"path IN (zz1 AND 0)", "zz1 AND 0 OR line_no = 1"}
 
 
 def _value_cases():
     for expression in ACCEPTED:
         for template in VALUE_TEMPLATES:
+            aggregate_query = "HAVING" in template or "GROUP BY" in template
+            if aggregate_query and expression in _KEEPS_A_BARE_COLUMN:
+                continue
             yield template.format(e=expression)
 
 
@@ -225,11 +234,11 @@ _PAIR_CLAUSES = ["select", "where", "group", "having", "order"]
 
 
 def _pair_query(first: str, a: str, second: str, b: str) -> str:
-    parts = {"select": "path", "where": "", "group": "", "having": "", "order": ""}
+    parts = {"select": "count(*)", "where": "", "group": "", "having": "", "order": ""}
     parts[first] = a
     parts[second] = b
     return (
-        f"SELECT {parts['select'] or 'path'} FROM blame"
+        f"SELECT {parts['select']} FROM blame"
         + (f" WHERE {parts['where']}" if parts["where"] else "")
         + (f" GROUP BY {parts['group']}" if parts["group"] else "")
         + (f" HAVING {parts['having']}" if parts["having"] else "")
@@ -308,11 +317,11 @@ NOT_ORDINALS = [
     "SELECT path FROM blame ORDER BY 1 IN ()",
     "SELECT path FROM blame ORDER BY zz1 IN ()",
     "SELECT path FROM blame ORDER BY zz1 NOT IN ()",
-    "SELECT path FROM blame GROUP BY 1 AND 1",
-    "SELECT path FROM blame GROUP BY path IN ()",
-    "SELECT path FROM blame GROUP BY zz1 IN ()",
-    "SELECT path FROM blame GROUP BY zz1 NOT IN ()",
-    "SELECT path FROM blame GROUP BY (path AND 0) + 1",
+    "SELECT count(*) FROM blame GROUP BY 1 AND 1",
+    "SELECT count(*) FROM blame GROUP BY path IN ()",
+    "SELECT count(*) FROM blame GROUP BY zz1 IN ()",
+    "SELECT count(*) FROM blame GROUP BY zz1 NOT IN ()",
+    "SELECT count(*) FROM blame GROUP BY (path AND 0) + 1",
 ]
 
 

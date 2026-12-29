@@ -257,13 +257,32 @@ def test_in_order_follows_the_list_not_ls_tree(tiny_repo):
     assert rows[0][0] == "feature/thing.py"
 
 
+def _empty_in():
+    """The bound `path IN ()` the parser no longer builds from SQL (#185:
+    it is the constant `0`), handed to the scan directly: the scan's own
+    capability to blame nothing for an empty list stays tested."""
+    import dataclasses
+
+    where = _where("SELECT path FROM blame WHERE path IN ('x')")
+    return dataclasses.replace(where, values=())
+
+
 def test_empty_in_list_blames_nothing(tiny_repo):
+    source = BlameScan(tiny_repo)
+    assert list(source.scan(pushed=[_empty_in()])) == []
+    assert source.blamed_paths == []
+    assert source.git_invocations == 1
+
+
+def test_sql_empty_in_list_is_the_constant_zero_and_starts_no_git(tiny_repo):
+    # `path IN ()` is folded by the parser (#185), so the guard ends the
+    # query before the scan: nothing offered, nothing blamed, no git.
     rows = _check(
         "SELECT path FROM blame WHERE path IN ()",
         tiny_repo,
         blamed=[],
-        invocations=1,
-        pushed=1,
+        invocations=0,
+        pushed=0,
     )
     assert rows == []
 
@@ -454,7 +473,6 @@ def test_rejected_shapes_blame_everything_and_stay_correct(tiny_repo, where):
         "blame.path = 'src/utils.py'",
         "path = ''",
         "path IN ('a', 'b')",
-        "path IN ()",
         "path LIKE 'src/%'",
         "path LIKE '%'",
         "path LIKE 'straße/%'",
@@ -462,6 +480,10 @@ def test_rejected_shapes_blame_everything_and_stay_correct(tiny_repo, where):
 )
 def test_accepts_the_listed_shapes(tmp_path, where):
     assert BlameScan(tmp_path).accepts(_where(f"SELECT path FROM blame WHERE {where}")) is True
+
+
+def test_accepts_an_empty_in_list(tmp_path):
+    assert BlameScan(tmp_path).accepts(_empty_in()) is True
 
 
 @pytest.mark.parametrize(
@@ -541,7 +563,7 @@ def test_record_is_reset_by_each_scan_call(tiny_repo):
 def test_record_is_per_instance_not_shared(tiny_repo):
     a = BlameScan(tiny_repo)
     b = BlameScan(tiny_repo)
-    list(a.scan(pushed=[_where("SELECT path FROM blame WHERE path IN ()")]))
+    list(a.scan(pushed=[_empty_in()]))
     list(b.scan(pushed=()))
     assert a.blamed_paths == [] and a.git_invocations == 1
     assert b.blamed_paths == TINY_PATHS and b.git_invocations == 3

@@ -263,6 +263,7 @@ def _same_node_fields(a: Expr, b: Expr) -> bool:
             type(a.value) is type(b.value)
             and a.value == b.value
             and a.int64_min_spelling == b.int64_min_spelling
+            and a.ordinal_capable == b.ordinal_capable
         )
     if isinstance(a, ColumnRef):
         return a.table == b.table and a.name == b.name
@@ -341,11 +342,10 @@ def is_constant(expr: Expr) -> bool:
     (#183): where it matters, an error recorded inside the call is
     found by walking it, which gives SQLite's answer (the one-element
     `IN` of `abs(nofn(1))` is measured). SQLite's parser also folds
-    `x AND 0` and `x IN
-    ()` (with no call in `x`) to a constant first; historian does not
-    fold them (#185), so here a column under such a fold still makes the
-    tree not constant. (`sql/parser.py`'s `_node_height` keeps its own
-    constant flag, for heights.) The binder uses this for a one-element
+    `x AND 0` and `x IN ()` (with no call in `x`) to a constant first;
+    the parser does the same (`sql/fold.py`, #185), so no column under
+    such a fold is in the tree this reads. (`sql/parser.py`'s
+    `_node_height` keeps its own constant flag, for heights.) The binder uses this for a one-element
     `IN` list (#144). A loop over an explicit stack of nodes (#107); the
     order they are visited in does not matter for a yes/no answer."""
     pending: list[Expr] = [expr]

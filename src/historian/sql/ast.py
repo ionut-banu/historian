@@ -191,11 +191,18 @@ class Literal(Expr):
     REAL (spec §3, `_docs/decisions.md`, 2026-12-28, issue #181). The
     evaluator reads the field and never infers the spelling from
     `value`.
+
+    `ordinal_capable` is False for exactly one thing: the constant the
+    parser makes of `x IN ()` / `x NOT IN ()` (`sql/fold.py`, #185). It
+    is an integer `0` or `1` everywhere a value is read, but SQLite's
+    `ORDER BY`/`GROUP BY` and `LIMIT` read a `TK_INTEGER` as a position
+    or a literal and that fold is not one; the `AND` fold's `0` is.
     """
 
     value: Value
     position: Position
     int64_min_spelling: bool = False
+    ordinal_capable: bool = True
 
 
 @dataclass(frozen=True)

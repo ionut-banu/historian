@@ -92,7 +92,12 @@ def _ordinal_value(expr: Expr) -> int | None:
         if node.op is UnaryOperator.NEG:
             negate = not negate
         node = node.operand
-    if isinstance(node, Literal) and isinstance(node.value, int) and not isinstance(node.value, bool):
+    if (
+        isinstance(node, Literal)
+        and node.ordinal_capable
+        and isinstance(node.value, int)
+        and not isinstance(node.value, bool)
+    ):
         return -node.value if negate else node.value
     return None
 

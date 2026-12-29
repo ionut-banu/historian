@@ -184,6 +184,12 @@ Where the run limits and the height limit overlap - 1000 `NOT`s or
 unary operators and a literal is height 1001 - the tree is rejected by
 the height check; a run of more than 1000 is still rejected by the run
 limit first, while it is being read.
+
+Parse-time folds (issue #185): right after that check, `_parse_expr`
+passes the whole clause expression through `sql/fold.py`'s `fold_expr`,
+which replaces `x AND 0` and `x IN ()` as SQLite's parser does before
+any name is resolved. Heights are measured on the tree as written;
+every later stage reads the folded tree.
 """
 
 from __future__ import annotations
@@ -213,6 +219,7 @@ from historian.sql.ast import (
     UnaryOp,
     UnaryOperator,
 )
+from historian.sql.fold import fold_expr
 from historian.sql.lexer import Position, Token, TokenType
 from historian.sql.walk import children as walk_children
 from historian.values import INT64_MAX
@@ -565,6 +572,9 @@ class _Parser:
         # How many nested `_parse_expr` calls are currently on the
         # Python call stack - see `_MAX_RECURSION_DEPTH`.
         self._depth = 0
+        #: The height, as written, of the last whole clause expression
+        #: `_parse_expr` finished (for `LIMIT`'s joint check).
+        self._last_height = 0
 
     # -- cursor -----------------------------------------------------
 
@@ -723,19 +733,22 @@ class _Parser:
         offset: Expr | None = None
         if self._match(TokenType.LIMIT):
             limit = self._parse_expr()
+            limit_height = self._last_height
+            offset_height = 0
             if self._check(TokenType.COMMA):
                 raise self._error(
                     "LIMIT m, n is not supported - write LIMIT n OFFSET m instead"
                 )
             if self._match(TokenType.OFFSET):
                 offset = self._parse_expr()
+                offset_height = self._last_height
             # SQLite holds LIMIT and OFFSET under one TK_LIMIT node of
             # its own, one level above the taller of the two (issue
             # #107): `LIMIT <height-1000 expression>` is rejected even
             # though the expression alone is within the limit.
-            limit_height = _expr_height(limit)
+            # The heights are those of the expressions as written (#185).
             if offset is not None:
-                limit_height = max(limit_height, _expr_height(offset))
+                limit_height = max(limit_height, offset_height)
             if 1 + limit_height > _MAX_EXPR_DEPTH:
                 raise ParseError(_EXPR_DEPTH_MESSAGE, limit.position)
         return SelectStatement(
@@ -849,7 +862,13 @@ class _Parser:
             # anything downstream walks it (issue #107). Nested calls -
             # parentheses, IN lists, function arguments - are part of
             # the enclosing clause's tree and are checked with it.
-            _expr_height(expr)
+            self._last_height = _expr_height(expr)
+            # SQLite folds `x AND 0` and `x IN ()` as it builds each
+            # node, before any name is resolved and after the node's
+            # height was taken (#185): the height above is the tree as
+            # written, the tree returned is the one nothing else sees
+            # the dropped operand in.
+            expr = fold_expr(expr)
         return expr
 
     def _consume_available_rparens(self, at_most: int) -> int:

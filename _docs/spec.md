@@ -706,8 +706,10 @@ against the oracle (`_docs/decisions.md`, 2026-10-06, #141):
   over a call - stays in `HAVING`: SQLite does not move a term it
   knows is always false. Every other constant moves, `0.0`, `-0`,
   `NULL`, `1 > 2` and `1 NOT IN ()` included.
-- The planner plans that `HAVING`, with or without a `GROUP BY`: a
-  folded `AND` is the integer `0`, and `x IN ()` and `x NOT IN ()`
+- The parser makes those folds for every clause ("Parse-time folds"
+  below, #185), so the `HAVING` the planner reads is already the one
+  SQLite's parser leaves and it plans that, with or without a `GROUP
+  BY`: a folded `AND` is the integer `0`, and `x IN ()` and `x NOT IN ()`
   with no call in `x` are `0` and `1`, wherever they are, inside an
   `OR` or a `NOT` too. So what is left decides whether a term has a
   column (`(path > 'a' AND 0) OR 1 = 0` is the constant `0 OR 1 = 0`)
@@ -846,8 +848,8 @@ raises in both engines. The rule, measured against the oracle
   `line_no = ('a' LIKE 'a' ESCAPE 'ab')` alone does not.
 - SQLite's parse-time folds (`ERR AND (0 AND path = 'x')`: the `AND 0`
   is gone before propagation, so `path = 'x'` is no source) decide
-  what is a source before any of this; they are not handled here
-  (#191).
+  what is a source before any of this: the tree propagation reads is
+  the folded one ("Parse-time folds" below, #185).
 
 The planner does this, not the optimizer, so `--no-pushdown` rewrites
 the same terms; the `WHERE` `Filter` holds the rewritten terms, and a
@@ -959,6 +961,76 @@ never read and does no work. The planner does this, not the optimizer,
 so `--no-pushdown` gets it too. The select list, `ORDER BY` and
 `GROUP BY` are not touched: `SELECT CONSTERR FROM blame` raises only
 when there is a row.
+
+### Parse-time folds
+
+SQLite's parser rewrites two shapes before any name is resolved, and
+the part it throws away is never bound. historian parses the same
+way (`_docs/decisions.md`, 2026-12-29, #185), for every expression of
+every clause: the select list, an aggregate's arguments, `WHERE`,
+`GROUP BY`, `HAVING`, `ORDER BY`, `LIMIT` and `OFFSET`. Measured on
+the pinned oracle (Python `sqlite3` 3.50.4); `zz1` and `zz2` are
+columns that do not exist, `nofn` a function that does not.
+
+- **`x AND y` is the integer literal `0`** when one operand is always
+  false and neither contains a function call, as "`HAVING` terms that
+  move below the aggregate" spells out: always false is an integer
+  literal `0` (`0`, `00`, `(0)`), `x IN ()` with no call in `x`, or an
+  `AND` already folded; `LIKE`, aggregates and every other call count
+  as calls; the fold works up from the innermost `AND` as written.
+  `SELECT zz1 AND 0`, `0 AND zz1`, `zz1 AND zz2 AND 0`, `zz1 AND (0 AND
+  zz2)` and `blame.zz1 AND 0` bind and give `0`. `zz1 AND nofn(1) AND 0`
+  does not fold (`no such column: zz1`), and neither does `nofn(1)
+  AND 0` (`no such function: nofn`), `abs(zz1) AND 0` or `path LIKE
+  'a' AND 0 AND zz1`. In `zz1 AND 0 AND nofn(1)` the first two fold
+  and the `nofn` is still reported.
+- **`x IN ()` and `x NOT IN ()`** are the constants false and true
+  when `x` contains no call (`SELECT zz1 IN ()` gives `0`, `SELECT
+  zz1 NOT IN ()` gives `1`, `(zz1 IN ()) + zz2` is `no such column:
+  zz2`). With a call in `x` the `x` is kept, as "`HAVING` terms that
+  move below the aggregate" says. These two are not integer
+  literals: `ORDER BY zz1 IN ()` and `GROUP BY path IN ()` are
+  ordinary constant terms, not ordinals.
+- **Nothing else folds.** `OR` never does: `zz1 OR 1`, `1 OR zz1` and
+  `zz1 OR 0` raise `no such column: zz1` in every clause (the run-time
+  simplification of "Expression evaluation" is a separate mechanism
+  and binds `zz1` first). Neither does an `AND` whose other operand
+  is `1`, `5`, `NULL`, `-0`, `+0`, `0.0`, `0.`, `'0'`, `''`, `NOT 1`,
+  `1 = 0`, `2147483648` or the name `false`, a comparison, or a
+  column.
+- **The dropped operand is not bound.** No name in it is looked up,
+  so it raises nothing and stays out of every later check: the other
+  errors of the statement are reported in the order they would be if
+  `0` were written in its place (`SELECT zz1 AND 0, zz2` is `no such
+  column: zz2`; `WHERE zz2 = 1` beside a folded select item is `zz2`).
+  What was in it also no longer counts as a column: `SELECT path AND
+  0, count(*) FROM blame` is accepted (no bare column is left),
+  `WHERE path = 'a' AND 0` is the one term `0`, so the scan is offered
+  nothing, a propagation source inside a folded `AND` is no source (`ERR AND (0
+  AND path = 'x')`, #191), and `(zz1 AND 0) IS NULL` is a constant
+  element for the one-element `IN` rule of #144.
+- **A folded `AND` is an integer literal where one is read.** `ORDER
+  BY path AND 0`, `ORDER BY (path AND 0)`, `ORDER BY 1 AND 0` and `GROUP
+  BY zz1 AND 0` are the out-of-range ordinal error of `ORDER BY 0` and
+  `GROUP BY 0`, with the term's position in the clause; `ORDER BY
+  (path AND 0) + 1` is no ordinal. `LIMIT zz1 AND 0` and `LIMIT 1 OFFSET
+  1 AND 0` are `LIMIT 0` and `OFFSET 0`, and the literal-only rule
+  (#77) judges what is left: `LIMIT zz1 IN ()` is that rule's error,
+  not `no such column`, and `LIMIT 5 AND 3` is that rule's error as
+  it is today.
+- **A select-list alias is a plain name** to the fold, as it is to
+  the `HAVING` rule: `c AND 0` folds whatever `c` stands for and never
+  looks at it, so with `count(*) AS c`, `WHERE c AND 0` is accepted
+  (no aggregate misuse) and `GROUP BY c AND 0` is the range error
+  (#184 left it here); an alias's own expression was folded on its
+  own, where it is written.
+- **Heights are measured before the fold.** `Expression tree is too
+  large` is decided on the tree as written, so a dropped operand
+  taller than 1000 is still rejected. Whether an `AND 0` over a
+  call counts as one node is #186's, not this rule's.
+- `--explain` prints the tree the parser leaves: `WHERE path AND 0` is
+  `Filter (0)`. A `HAVING` is planned from the same tree; the
+  planner does not fold it again.
 
 ### Expression evaluation
 

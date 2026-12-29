@@ -58,6 +58,12 @@ Layout
   here, and `tests/test_walk.py` fails until it is made. Imports only
   the stdlib, `historian.ascii`, `sql/ast.py`, `sql/lexer.py` and
   `sql/sqlite_functions.py`.
+- `src/historian/sql/fold.py` - SQLite's parse-time folds of `x AND 0`
+  and `x IN ()`, which `sql/parser.py` applies to every clause
+  expression after the height check and before any name is resolved,
+  and `and_folds`, the one predicate for whether an `AND` folds. Plain
+  functions over an explicit stack. Imports only the stdlib,
+  `sql/ast.py` and `sql/walk.py`.
 - `src/historian/sql/binder.py` - `bind()` and one plain function per
   step of the documented resolution order; re-exports the public
   names. Imports the four modules below, which are layered, each

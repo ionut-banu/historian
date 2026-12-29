@@ -23,9 +23,10 @@ import sqlite3
 
 import pytest
 
+from historian.sql.binder import BindError
 from historian.tables.blame import BLAME_SCHEMA
 
-from differential.conftest import create_table_sql
+from differential.conftest import create_table_sql, run_historian
 from differential.test_error_order import _compare, _kind
 
 _HEAD = "SELECT count(*) AS c, sum(line_no) AS d, path FROM blame "
@@ -139,6 +140,45 @@ def test_misuse_rows_are_misuses_for_the_oracle(empty_conn, tail):
 @pytest.mark.parametrize("tail", WHOLE_TAILS)
 def test_whole_rows_are_the_group_by_message_for_the_oracle(empty_conn, tail):
     assert _kind(_oracle_error(empty_conn, _HEAD + tail)) == "group_agg"
+
+
+# --- Which aggregate the misuse names ---------------------------------------
+#
+# `_compare` checks a misuse by kind only. SQLite names an aggregate
+# (`misuse of aggregate: sum()`); historian names the alias, so the
+# check maps `c` -> count() and `d` -> sum() and compares the function.
+
+_ALIAS_FUNCTION = {"c": "count()", "d": "sum()"}
+
+NAMING_TAILS = [
+    "c + d",
+    "d + c",
+    "path BETWEEN c AND d",
+    "path BETWEEN d AND c",
+    "1 BETWEEN d AND c",
+    "1 BETWEEN c AND d",
+    "c IN (d)",
+    "d IN (c)",
+    "max(c, d)",
+    "max(d, c)",
+    "c || d",
+    "d || c",
+]
+
+
+def _historian_alias(repo, query: str) -> str:
+    with pytest.raises(BindError) as caught:
+        run_historian(query, repo)
+    return str(caught.value).split("aliased column ")[1].split(" ")[0]
+
+
+@pytest.mark.parametrize("tail", NAMING_TAILS)
+def test_misuse_names_the_same_aggregate(tiny_repo, empty_conn, tail):
+    query = _HEAD + "GROUP BY " + tail
+    expected = _oracle_error(empty_conn, query)
+    assert expected.startswith("misuse of aggregate: ")
+    alias = _historian_alias(tiny_repo, query)
+    assert expected == "misuse of aggregate: " + _ALIAS_FUNCTION[alias]
 
 
 # --- The pair table ----------------------------------------------------------

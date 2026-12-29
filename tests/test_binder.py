@@ -668,6 +668,58 @@ def test_group_by_alias_inside_larger_term_is_a_misuse(sql, message, position):
     assert error.available == ()
 
 
+# One term holding two alias references: SQLite names the LAST one in
+# the text, for every term shape (measured on 3.50.4: `c + d` and
+# `path BETWEEN c AND d` say `sum()`, `d + c` and `path BETWEEN d AND
+# c` say `count()`). `c` aliases count(*), `d` aliases sum(line_no).
+@pytest.mark.parametrize(
+    ("sql", "message", "position"),
+    [
+        (_TWO_ALIASES + "c + d", _MISUSE_D, Position(line=1, column=65, offset=64)),
+        (_TWO_ALIASES + "d + c", _MISUSE_C, Position(line=1, column=65, offset=64)),
+        (_TWO_ALIASES + "path BETWEEN c AND d", _MISUSE_D, Position(line=1, column=80, offset=79)),
+        (_TWO_ALIASES + "path BETWEEN d AND c", _MISUSE_C, Position(line=1, column=80, offset=79)),
+        (_TWO_ALIASES + "1 BETWEEN d AND c", _MISUSE_C, Position(line=1, column=77, offset=76)),
+        (_TWO_ALIASES + "1 BETWEEN c AND d", _MISUSE_D, Position(line=1, column=77, offset=76)),
+        (_TWO_ALIASES + "c BETWEEN d AND 1", _MISUSE_D, Position(line=1, column=71, offset=70)),
+        (_TWO_ALIASES + "c IN (d)", _MISUSE_D, Position(line=1, column=67, offset=66)),
+        (_TWO_ALIASES + "d IN (c)", _MISUSE_C, Position(line=1, column=67, offset=66)),
+        (_TWO_ALIASES + "max(c, d)", _MISUSE_D, Position(line=1, column=68, offset=67)),
+        (_TWO_ALIASES + "max(d, c)", _MISUSE_C, Position(line=1, column=68, offset=67)),
+        (_TWO_ALIASES + "c || d", _MISUSE_D, Position(line=1, column=66, offset=65)),
+        (_TWO_ALIASES + "d || c", _MISUSE_C, Position(line=1, column=66, offset=65)),
+    ],
+    ids=[
+        "plus-cd", "plus-dc", "between-operand-cd", "between-operand-dc",
+        "between-lower-dc", "between-lower-cd", "between-upper-d-then-literal",
+        "in-cd", "in-dc", "max-cd", "max-dc", "concat-cd", "concat-dc",
+    ],
+)
+def test_group_by_two_aliases_in_one_term_names_the_last(sql, message, position):
+    error = _bind_error(sql)
+    assert str(error) == message
+    assert error.position == position
+
+
+# Known wrong, out of scope here: `bind_expr._visit_is_column` walks an
+# IS term's operands in the wrong order, so historian names the first
+# alias. Follow-up: #206.
+@pytest.mark.xfail(strict=True, reason="IS names the first alias, SQLite the last: #206")
+@pytest.mark.parametrize(
+    ("sql", "message", "position"),
+    [
+        (_TWO_ALIASES + "c IS d", _MISUSE_D, Position(line=1, column=66, offset=65)),
+        (_TWO_ALIASES + "d IS c", _MISUSE_C, Position(line=1, column=66, offset=65)),
+        (_TWO_ALIASES + "c IS NOT d", _MISUSE_D, Position(line=1, column=70, offset=69)),
+    ],
+    ids=["is-cd", "is-dc", "is-not-cd"],
+)
+def test_group_by_two_aliases_in_an_is_term_names_the_last(sql, message, position):
+    error = _bind_error(sql)
+    assert str(error) == message
+    assert error.position == position
+
+
 @pytest.mark.parametrize(
     ("sql", "position"),
     [

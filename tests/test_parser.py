@@ -1414,6 +1414,53 @@ _HEIGHT_BOUNDARIES = [
 ]
 
 
+# Heights over a call (#186): SQLite folds `x AND 0` and `x IN ()` only
+# when `x` holds no call, so with one the node stays and costs a level.
+# Each shape is built from n `1` terms, with the last n SQLite accepts
+# in a select list (read from the oracle; `WHERE`, `HAVING`, `ORDER BY`
+# and `GROUP BY` agree with it, `LIMIT` and `OFFSET` are one lower).
+_CALL_SHAPES = [
+    ("nofn-chain-and-0", lambda n: f"nofn({_chain(n)}) AND 0", 998),
+    ("0-and-nofn-chain", lambda n: f"0 AND nofn({_chain(n)})", 998),
+    ("abs-chain-and-0", lambda n: f"abs({_chain(n)}) AND 0", 998),
+    ("count-chain-and-0", lambda n: f"count({_chain(n)}) AND 0", 998),
+    ("like-chain-and-0", lambda n: f"(({_chain(n)}) LIKE 'a') AND 0", 998),
+    ("nofn-chain-in-empty", lambda n: f"nofn({_chain(n)}) IN ()", 998),
+    ("nofn-chain-not-in-empty", lambda n: f"nofn({_chain(n)}) NOT IN ()", 998),
+    ("call-leaf-chain-and-0", lambda n: f"({_chain(n)} + nofn(1)) AND 0", 998),
+    ("0-and-call-leaf-chain", lambda n: f"0 AND (nofn(1) + {_chain(n)})", 997),
+    ("chain-and-call-then-and-0", lambda n: f"(({_chain(n)}) AND nofn(1)) AND 0", 998),
+    ("nofn-and0-then-plus", lambda n: f"(nofn({_chain(n)}) AND 0) + 1", 997),
+    ("nofn-and0-then-or", lambda n: f"(nofn({_chain(n)}) AND 0) OR 1", 997),
+    ("nofn-and0-then-and-1", lambda n: f"(nofn({_chain(n)}) AND 0) AND 1", 997),
+    ("nofn-and0-then-and-0", lambda n: f"(nofn({_chain(n)}) AND 0) AND 0", 997),
+    ("nofn-and0-then-is-null", lambda n: f"(nofn({_chain(n)}) AND 0) IS NULL", 997),
+    ("nofn-and0-then-in-1", lambda n: f"(nofn({_chain(n)}) AND 0) IN (1)", 997),
+    ("nofn-and0-then-like", lambda n: f"(nofn({_chain(n)}) AND 0) LIKE 'a'", 997),
+    ("nofn-and0-then-between", lambda n: f"(nofn({_chain(n)}) AND 0) BETWEEN 1 AND 2", 997),
+    ("nofn-and0-then-neg", lambda n: f"-(nofn({_chain(n)}) AND 0)", 997),
+    ("nofn-and0-then-not", lambda n: f"NOT (nofn({_chain(n)}) AND 0)", 997),
+    ("nofn-in-empty-then-and0", lambda n: f"(nofn({_chain(n)}) IN ()) AND 0", 997),
+    ("nofn-in-empty-then-plus", lambda n: f"(nofn({_chain(n)}) IN ()) + 1", 997),
+]
+
+_CALL_CLAUSES = [
+    ("select", "SELECT {e} FROM blame", 0),
+    ("where", "SELECT 1 FROM blame WHERE {e}", 0),
+    ("having", "SELECT 1 FROM blame GROUP BY line_no HAVING {e}", 0),
+    ("order-by", "SELECT 1 FROM blame ORDER BY {e}", 0),
+    ("group-by", "SELECT 1 FROM blame GROUP BY {e}", 0),
+    ("limit", "SELECT 1 FROM blame LIMIT {e}", -1),
+    ("offset", "SELECT 1 FROM blame LIMIT 1 OFFSET {e}", -1),
+]
+
+_HEIGHT_BOUNDARIES += [
+    (f"call-{shape}-{clause}", lambda n, b=build, t=template: t.format(e=b(n)), last + delta)
+    for shape, build, last in _CALL_SHAPES
+    for clause, template, delta in _CALL_CLAUSES
+]
+
+
 @pytest.mark.parametrize(
     "build, last_accepted",
     [pytest.param(build, last, id=name) for name, build, last in _HEIGHT_BOUNDARIES],

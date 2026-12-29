@@ -393,3 +393,41 @@ def test_cli_reports_sqlites_error_not_the_builtin(tiny_repo, capsys):
     err = capsys.readouterr().err
     assert "no such column: ghost" in err
     assert "built-in" not in err
+
+
+# --- A late aggregate misuse and an unsupported call in one query -----------------
+#
+# Both are raised after the walk (step 9), and SQLite's misuse comes
+# first: it is an error SQLite raises, the unsupported call is one it
+# accepts. Each query is measured on the oracle (misuse), then must
+# surface as the misuse from historian, whichever of the two the walk
+# met first. Swapping the two checks in `_step9_late_errors` fails these.
+
+_LATE_MISUSE_WITH_UNSUPPORTED = [
+    ("SELECT count(*) FROM blame WHERE count(*) > 0 AND abs(1) > 0", "count"),
+    ("SELECT count(*) FROM blame WHERE abs(1) > 0 AND count(*) > 0", "count"),
+    ("SELECT abs(1) FROM blame ORDER BY sum(line_no)", "sum"),
+    ("SELECT abs(1), path FROM blame ORDER BY sum(line_no)", "sum"),
+    ("SELECT path, abs(1) FROM blame ORDER BY sum(line_no)", "sum"),
+    ("SELECT count(*) FROM blame WHERE count(*) > 0 AND abs(1) > 0 GROUP BY path LIMIT 1", "count"),
+    ("SELECT count(*) FROM blame WHERE abs(1) > 0 AND count(*) > 0 GROUP BY path LIMIT abs(1)", "count"),
+]
+
+
+@pytest.mark.parametrize(("query", "aggregate"), _LATE_MISUSE_WITH_UNSUPPORTED)
+def test_late_misuse_is_raised_before_an_unsupported_call(empty_conn, query, aggregate):
+    oracle = _oracle(empty_conn, query)
+    assert oracle == f"misuse of aggregate: {aggregate}()", f"{query}: the oracle now says {oracle}"
+    error = _historian(query)
+    assert error is not None, query
+    assert _MISUSE.fullmatch(str(error)), f"{query}: historian says {error}"
+    assert "built-in" not in str(error)
+    assert _compare(empty_conn, query) is None
+
+
+@pytest.mark.parametrize(("query", "aggregate"), _LATE_MISUSE_WITH_UNSUPPORTED)
+def test_cli_reports_the_late_misuse_not_the_unsupported_call(tiny_repo, capsys, query, aggregate):
+    assert cli.main(["-C", str(tiny_repo), query]) == 1
+    err = capsys.readouterr().err
+    assert f"misuse of aggregate function {aggregate}()" in err, query
+    assert "built-in" not in err

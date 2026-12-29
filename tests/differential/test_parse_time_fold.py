@@ -662,6 +662,13 @@ _H_SHAPES = {
     "call-leaf-chain-and-0": lambda n: f"({_plus(n)} + nofn(1)) AND 0",
     "0-and-call-leaf-chain": lambda n: f"0 AND (nofn(1) + {_plus(n)})",
     "chain-and-call-then-and-0": lambda n: f"(({_plus(n)}) AND nofn(1)) AND 0",
+    # A call under a unary, `NOT`, `IN` or `BETWEEN` still counts.
+    "neg-call-leaf-chain-and-0": lambda n: f"({_plus(n)} + -nofn(1)) AND 0",
+    "not-call-leaf-chain-and-0": lambda n: f"({_plus(n)} + (NOT nofn(1))) AND 0",
+    "in-call-leaf-chain-and-0": lambda n: f"({_plus(n)} + (nofn(1) IN (1))) AND 0",
+    "in-list-call-leaf-chain-and-0": lambda n: f"({_plus(n)} + (1 IN (nofn(1), 2))) AND 0",
+    "between-call-leaf-chain-and-0": lambda n: f"({_plus(n)} + (nofn(1) BETWEEN 0 AND 1)) AND 0",
+    "is-call-leaf-chain-and-0": lambda n: f"({_plus(n)} + (nofn(1) IS NULL)) AND 0",
     # A fold above a call is not a leaf.
     "nofn-and0-then-plus": lambda n: f"(nofn({_plus(n)}) AND 0) + 1",
     "nofn-and0-then-or": lambda n: f"(nofn({_plus(n)}) AND 0) OR 1",

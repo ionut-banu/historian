@@ -370,6 +370,8 @@ src/historian/
   sql/grouped.py   the grouped and DISTINCT narrowing checks
   sql/sqlite_functions.py  SQLite's built-in function names and the
                    argument counts each accepts, from the oracle
+  sql/fold.py      the parse-time folds of `x AND 0` and `x IN ()`,
+                   and the call test the height count shares
   sql/walk.py      shared expression walks: children, rebuild, shape
                    equality, aggregate detection; BoundColumnRef
   plan/nodes.py    operator tree definitions
@@ -1024,10 +1026,29 @@ columns that do not exist, `nofn` a function that does not.
   (no aggregate misuse) and `GROUP BY c AND 0` is the range error
   (#184 left it here); an alias's own expression was folded on its
   own, where it is written.
-- **Heights are measured before the fold.** `Expression tree is too
-  large` is decided on the tree as written, so a dropped operand
-  taller than 1000 is still rejected. Whether an `AND 0` over a
-  call counts as one node is #186's, not this rule's.
+- **Heights are measured before the fold, by the same rule.**
+  `Expression tree is too large` is decided on the tree as written, so
+  a dropped operand taller than 1000 is still rejected (`(<1000
+  ones>) AND 0` is accepted, 1001 ones is not). The fold is applied to
+  the height count only where the parser applies it to the tree: `x
+  AND y` with an always-false operand is one node, height 1, only
+  when `and_folds` holds, that is when neither operand contains a call
+  (`FunctionCall`, aggregates included, or a `LIKE`) anywhere in it;
+  and `x IN ()` / `x NOT IN ()` is one node, height 1, only when `x`
+  contains no call. With a call in `x` SQLite keeps the operand and the
+  node above it, so `AND` is 1 plus its taller operand as for any
+  other `AND`, and `x IN ()` is `0 AND x` and `x NOT IN ()` is `1 OR
+  x`, 1 plus the height of `x`. The call can be anywhere in the
+  operand, not only at its root: `(<999 ones> + nofn(1)) AND 0` is
+  too large, where `(<999 ones> + 1) AND 0` is not. Whether
+  an always-false operand folds is decided as `fold.py` decides it,
+  and a node that did not fold is not always false (its subtree
+  holds a call, so no `AND` above it folds either). `nofn(<999 ones>)
+  AND 0`, `abs(<999 ones>) AND 0`, `count(<999 ones>) AND 0`,
+  `nofn(<999 ones>) IN ()` and `((<999 ones>) LIKE 'a') AND 0` are too
+  large in SQLite and in historian, in every clause (`LIMIT` and
+  `OFFSET` one level earlier, as for any expression, #107); with 998
+  ones they are accepted by the height rule.
 - `--explain` prints the tree the parser leaves: `WHERE path AND 0` is
   `Filter (0)`. A `HAVING` is planned from the same tree; the
   planner does not fold it again.

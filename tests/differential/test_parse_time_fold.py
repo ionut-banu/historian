@@ -629,3 +629,119 @@ def test_a_tall_dropped_operand_is_still_too_large(tiny_repo, tiny_conn, templat
         assert got[0] == expected[0], (count, got, expected)
         if expected[0] == "error":
             assert got[1] == expected[1] == "Expression tree is too large (maximum depth 1000)"
+
+
+# --- The height count over a call (#186) ---------------------------------------------------------
+#
+# SQLite folds `x AND 0` and `x IN ()` only when `x` holds no call; with a
+# call the node stays, 1 plus the height of `x`. Each shape is built from
+# the number of `1` terms, in every clause, at sizes around the boundary
+# SQLite reports. Only the category is compared: rejected (the height
+# error from the oracle and historian) or not (anything else, `nofn`'s
+# binding errors included). `LIMIT`/`OFFSET` sit one level lower and
+# nested shapes lower still, so the sizes cover 994..1003 and the oracle
+# must put its boundary inside them.
+
+_H_SIZES = range(994, 1004)
+_H_MESSAGE = "Expression tree is too large (maximum depth 1000)"
+
+
+def _plus(count: int, term: str = "1") -> str:
+    return "+".join([term] * count)
+
+
+_H_SHAPES = {
+    # The call in x of `x AND 0`, in either operand, as a leaf, nested.
+    "nofn-chain-and-0": lambda n: f"nofn({_plus(n)}) AND 0",
+    "0-and-nofn-chain": lambda n: f"0 AND nofn({_plus(n)})",
+    "abs-chain-and-0": lambda n: f"abs({_plus(n)}) AND 0",
+    "count-chain-and-0": lambda n: f"count({_plus(n)}) AND 0",
+    "like-chain-and-0": lambda n: f"(({_plus(n)}) LIKE 'a') AND 0",
+    "nofn-chain-in-empty": lambda n: f"nofn({_plus(n)}) IN ()",
+    "nofn-chain-not-in-empty": lambda n: f"nofn({_plus(n)}) NOT IN ()",
+    "call-leaf-chain-and-0": lambda n: f"({_plus(n)} + nofn(1)) AND 0",
+    "0-and-call-leaf-chain": lambda n: f"0 AND (nofn(1) + {_plus(n)})",
+    "chain-and-call-then-and-0": lambda n: f"(({_plus(n)}) AND nofn(1)) AND 0",
+    # A call under a unary, `NOT`, `IN` or `BETWEEN` still counts.
+    "neg-call-leaf-chain-and-0": lambda n: f"({_plus(n)} + -nofn(1)) AND 0",
+    "not-call-leaf-chain-and-0": lambda n: f"({_plus(n)} + (NOT nofn(1))) AND 0",
+    "in-call-leaf-chain-and-0": lambda n: f"({_plus(n)} + (nofn(1) IN (1))) AND 0",
+    "in-list-call-leaf-chain-and-0": lambda n: f"({_plus(n)} + (1 IN (nofn(1), 2))) AND 0",
+    "between-call-leaf-chain-and-0": lambda n: f"({_plus(n)} + (nofn(1) BETWEEN 0 AND 1)) AND 0",
+    "is-call-leaf-chain-and-0": lambda n: f"({_plus(n)} + (nofn(1) IS NULL)) AND 0",
+    # A fold above a call is not a leaf.
+    "nofn-and0-then-plus": lambda n: f"(nofn({_plus(n)}) AND 0) + 1",
+    "nofn-and0-then-or": lambda n: f"(nofn({_plus(n)}) AND 0) OR 1",
+    "nofn-and0-then-and-1": lambda n: f"(nofn({_plus(n)}) AND 0) AND 1",
+    "nofn-and0-then-and-0": lambda n: f"(nofn({_plus(n)}) AND 0) AND 0",
+    "nofn-and0-then-is-null": lambda n: f"(nofn({_plus(n)}) AND 0) IS NULL",
+    "nofn-and0-then-in-1": lambda n: f"(nofn({_plus(n)}) AND 0) IN (1)",
+    "nofn-and0-then-like": lambda n: f"(nofn({_plus(n)}) AND 0) LIKE 'a'",
+    "nofn-and0-then-between": lambda n: f"(nofn({_plus(n)}) AND 0) BETWEEN 1 AND 2",
+    "nofn-and0-then-neg": lambda n: f"-(nofn({_plus(n)}) AND 0)",
+    "nofn-and0-then-not": lambda n: f"NOT (nofn({_plus(n)}) AND 0)",
+    "nofn-in-empty-then-and0": lambda n: f"(nofn({_plus(n)}) IN ()) AND 0",
+    "nofn-in-empty-then-plus": lambda n: f"(nofn({_plus(n)}) IN ()) + 1",
+    # No call: unchanged, still agreeing.
+    "chain-and-0": lambda n: f"({_plus(n)}) AND 0",
+    "0-and-chain": lambda n: f"0 AND ({_plus(n)})",
+    "chain-in-empty": lambda n: f"({_plus(n)}) IN ()",
+    "chain-not-in-empty": lambda n: f"({_plus(n)}) NOT IN ()",
+    "line-no-chain-and-0": lambda n: f"({_plus(n, 'line_no')}) AND 0",
+}
+
+_H_CLAUSES = {
+    "select": "SELECT {e} FROM blame",
+    "where": "SELECT 1 FROM blame WHERE {e}",
+    "having": "SELECT 1 FROM blame GROUP BY line_no HAVING {e}",
+    "order-by": "SELECT 1 FROM blame ORDER BY {e}",
+    "group-by": "SELECT 1 FROM blame GROUP BY {e}",
+    "limit": "SELECT 1 FROM blame LIMIT {e}",
+    "offset": "SELECT 1 FROM blame LIMIT 1 OFFSET {e}",
+}
+
+
+def _oracle_rejects(conn, query: str) -> bool:
+    return _ask_oracle(conn, query) == ("error", _H_MESSAGE)
+
+
+def _historian_rejects(repo, query: str) -> bool:
+    outcome = _ask_historian(query, repo)
+    return outcome[0] == "error" and outcome[1] == _H_MESSAGE
+
+
+@pytest.mark.parametrize("clause", _H_CLAUSES)
+@pytest.mark.parametrize("shape", _H_SHAPES)
+def test_height_boundary_over_a_call_matches_sqlite(tiny_repo, tiny_conn, shape, clause):
+    build, template = _H_SHAPES[shape], _H_CLAUSES[clause]
+    oracle = []
+    for size in _H_SIZES:
+        query = template.format(e=build(size))
+        expected = _oracle_rejects(tiny_conn, query)
+        oracle.append(expected)
+        assert _historian_rejects(tiny_repo, query) == expected, (
+            f"size {size}: sqlite {'rejects' if expected else 'accepts'}"
+        )
+    # The oracle's boundary is inside the sizes, rejected from there on.
+    assert oracle == sorted(oracle), oracle
+    assert oracle[0] is False and oracle[-1] is True, oracle
+
+
+def test_the_height_error_points_at_the_start_of_the_clause_expression(tiny_repo):
+    query = f"SELECT 1 FROM blame WHERE nofn({_plus(999)}) AND 0"
+    with pytest.raises(ParseError) as excinfo:
+        run_historian(query, tiny_repo)
+    assert str(excinfo.value) == _H_MESSAGE
+    assert excinfo.value.position.offset == query.index("nofn")
+
+
+def test_a_long_run_of_empty_in_is_still_accepted(tiny_repo, tiny_conn):
+    query = "SELECT " + "line_no" + " IN ()" * 3000 + " FROM blame"
+    assert not _oracle_rejects(tiny_conn, query)
+    assert not _historian_rejects(tiny_repo, query)
+
+
+def test_a_call_in_a_folded_and_still_reaches_the_binder(tiny_repo):
+    query = f"SELECT 1 FROM blame WHERE nofn({_plus(998)}) AND 0"
+    outcome = _ask_historian(query, tiny_repo)
+    assert outcome[0] == "error" and "nofn" in outcome[1]

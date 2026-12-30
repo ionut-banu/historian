@@ -188,8 +188,10 @@ limit first, while it is being read.
 Parse-time folds (issue #185): right after that check, `_parse_expr`
 passes the whole clause expression through `sql/fold.py`'s `fold_expr`,
 which replaces `x AND 0` and `x IN ()` as SQLite's parser does before
-any name is resolved. Heights are measured on the tree as written;
-every later stage reads the folded tree.
+any name is resolved. Heights are measured on the tree as written,
+and count the two folds only where `fold.and_folds` holds, that is
+when no function call is in the operand (issue #186); every later
+stage reads the folded tree.
 """
 
 from __future__ import annotations
@@ -219,7 +221,7 @@ from historian.sql.ast import (
     UnaryOp,
     UnaryOperator,
 )
-from historian.sql.fold import fold_expr
+from historian.sql.fold import and_folds, fold_expr, is_call
 from historian.sql.lexer import Position, Token, TokenType
 from historian.sql.walk import children as walk_children
 from historian.values import INT64_MAX
@@ -427,6 +429,9 @@ class _Height:
     constant: bool
     #: SQLite's `ExprAlwaysFalse`: the node carries `EP_IsFalse`.
     always_false: bool
+    #: A function call (`fold.is_call`: a `FunctionCall` or a `LIKE`) is
+    #: anywhere in the subtree; the same predicate as `sql/fold.py`.
+    calls: bool
 
 
 def _node_height(node: Expr, children: list[_Height]) -> _Height:
@@ -444,12 +449,17 @@ def _node_height(node: Expr, children: list[_Height]) -> _Height:
     - Unary, `NOT`, binary, `IS` and `OR` nodes are 1 plus their
       tallest operand.
     - `AND` is too, unless either operand is always false (the integer
-      literal `0`, `x IN ()`, or another such `AND`): SQLite's
-      `sqlite3ExprAnd` then discards both operands and builds a bare
-      `0` leaf, height 1.
+      literal `0`, `x IN ()` with no call in `x`, or another such
+      `AND`) and neither operand holds a function call
+      (`fold.and_folds`, #186): SQLite's `sqlite3ExprAnd` then discards
+      both operands and builds a bare `0` leaf, height 1. With a call
+      anywhere in either operand the node stays.
     - `BETWEEN` is 1 plus its operand only: SQLite attaches the bounds
       after computing the node's height and never recomputes it.
-    - `x IN ()` is a TRUE/FALSE leaf, height 1, whatever `x` was.
+    - `x IN ()` with no call in `x` is a TRUE/FALSE leaf, height 1,
+      whatever `x` was. With a call in `x` SQLite builds `0 AND x` /
+      `1 OR x` without the fold: 1 plus `x`, not constant, not always
+      false (#186).
       `x IN (c)` with exactly one *constant* `c` is rewritten to
       `x = +c`, so `c` costs one extra level. Otherwise `IN` is 1 plus
       the tallest of `x` and every list value.
@@ -472,24 +482,26 @@ def _node_height(node: Expr, children: list[_Height]) -> _Height:
         # one whose value is 0 `EP_IsFalse` (`sqlite3ExprAlloc`). A REAL
         # `0.0` is a float here and not always false there either.
         is_zero = isinstance(node.value, int) and node.value == 0
-        return _Height(1, True, is_zero)
+        return _Height(1, True, is_zero, False)
     if isinstance(node, ColumnRef):
-        return _Height(2 if node.table is not None else 1, False, False)
+        return _Height(2 if node.table is not None else 1, False, False, False)
     if isinstance(node, Star):
-        return _Height(0, False, False)
+        return _Height(0, False, False, False)
     if isinstance(node, FunctionCall):
-        return _Height(1 + max((child.height for child in children), default=0), False, False)
+        return _Height(1 + max((child.height for child in children), default=0), False, False, is_call(node))
     if isinstance(node, (UnaryOp, Not)):
         (operand,) = children
-        return _Height(1 + operand.height, operand.constant, False)
+        return _Height(1 + operand.height, operand.constant, False, operand.calls)
     if isinstance(node, And):
         left, right = children
-        if left.always_false or right.always_false:
-            return _Height(1, True, True)
-        return _Height(1 + max(left.height, right.height), left.constant and right.constant, False)
+        calls = left.calls or right.calls
+        if and_folds(left.always_false, right.always_false, calls):
+            return _Height(1, True, True, False)
+        return _Height(1 + max(left.height, right.height), left.constant and right.constant, False, calls)
     if isinstance(node, (BinaryOp, Or, Is)):
         left, right = children
-        return _Height(1 + max(left.height, right.height), left.constant and right.constant, False)
+        calls = left.calls or right.calls
+        return _Height(1 + max(left.height, right.height), left.constant and right.constant, False, calls)
     if isinstance(node, Like):
         # `like()` is a deterministic scalar function, so the oracle
         # (SQLite 3.46+ measured on the pinned one, #117) counts it as
@@ -499,24 +511,31 @@ def _node_height(node: Expr, children: list[_Height]) -> _Height:
             height + 1 if node.negated else height,
             all(child.constant for child in children),
             False,
+            is_call(node),
         )
     if isinstance(node, In):
         left = children[0]
         values = children[1:]
         if not values:
+            if left.calls:
+                # Over a call SQLite builds `0 AND x` / `1 OR x`
+                # without the fold: 1 plus `x`, not constant.
+                return _Height(1 + left.height, False, False, True)
             # A TRUE (`NOT IN ()`) or FALSE (`IN ()`) leaf.
-            return _Height(1, True, not node.negated)
+            return _Height(1, True, not node.negated, False)
         constant = left.constant and all(value.constant for value in values)
+        calls = left.calls or any(value.calls for value in values)
         if len(values) == 1 and values[0].constant:
             list_height = 1 + values[0].height
         else:
             list_height = max(value.height for value in values)
         height = 1 + max(left.height, list_height)
-        return _Height(height + 1 if node.negated else height, constant, False)
+        return _Height(height + 1 if node.negated else height, constant, False, calls)
     if isinstance(node, Between):
         constant = all(child.constant for child in children)
+        calls = any(child.calls for child in children)
         height = 1 + children[0].height
-        return _Height(height + 1 if node.negated else height, constant, False)
+        return _Height(height + 1 if node.negated else height, constant, False, calls)
     raise AssertionError(f"sql/parser.py: unhandled expression node type {type(node).__name__}")
 
 

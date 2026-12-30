@@ -39,8 +39,8 @@ _Folded = tuple[Expr, bool, bool]
 def and_folds(left_always_false: bool, right_always_false: bool, calls_function: bool) -> bool:
     """Whether SQLite's parser replaces `left AND right` by `0`
     (`sqlite3ExprAnd`): one operand is always false and neither operand
-    holds a function call. The one place this is written; #186 reuses it
-    for the height count."""
+    holds a function call. The one place this is written; the parser's
+    height count (#186) calls it too."""
     return (left_always_false or right_always_false) and not calls_function
 
 

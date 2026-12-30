@@ -650,7 +650,15 @@ TRUE` is 1, `2 IS (TRUE)` is 1, `2 IS +TRUE` and `2 IS 1 + TRUE` are
 and reads as a nonzero number (`'1'` is true, `'a'` is false, `2.5` is
 true); `x IS FALSE` when `x` is not `NULL` and reads as zero; `IS NOT`
 negates. It is never `NULL`. When the name is a column or alias, `x IS
-true` is the ordinary `IS`.
+true` is the ordinary `IS`. `x IS (y IN ())` is a truth test too: SQLite's
+`IN ()` is the same `false` constant.
+
+**One-element `IN` reads the keyword first.** `x IN (e)` with one
+element asks at parse time whether `e` is constant, and doing so turns
+each bare `true`/`false` it walks past into the keyword, even where a
+column or alias has the name, up to the first other column reference
+(`resolution` order, calls included): `a IN (true + b)` is the keyword,
+`a IN (b + true)` and `a IN (true, 1)` the column.
 
 ### One plan representation, not two
 
@@ -1354,7 +1362,9 @@ walk does after an error depends on the node it meets:
 5. `x IS y` and `x IS NOT y` with `y` a bare column name resolve `y`
    first, and ABORT if it does not resolve. A bare `true` or `false`
    that names no column or alias does resolve: it is the keyword (§3,
-   "`NOT`, `TRUE` and `FALSE`").
+   "`NOT`, `TRUE` and `FALSE`"), and the node is then a truth test that
+   does not ABORT on a recorded error but walks `x` (`nofn(1) + (ghost
+   IS TRUE)` is `no such column: ghost`); so is `x IS (y IN ())`.
 6. Every other node ABORTs at once if an error is already recorded;
    otherwise it walks its children and passes an ABORT up.
 7. `x IN (e)` and `x NOT IN (e)`, with one element and that element
@@ -1365,7 +1375,11 @@ walk does after an error depends on the node it meets:
    walked. It matters only when `e` is a node that does not ABORT on
    its own (`IS NULL`, `LIKE`): `(nofn(1) IN (3 IS NULL)) + ghost` is
    `no such function: nofn`, where with two elements, or with a
-   column in `e`, the walk goes on to `ghost`.
+   column in `e`, the walk goes on to `ghost`. The same check reads a
+   bare `true`/`false` as the keyword, a column or alias of that name
+   or not, in `e` in walk order up to the first other column name:
+   `a IN (true + b)` is the keyword, `a IN (b + true)` and `a IN (true,
+   1)` the column `true`.
 
 An ABORT stops at the nearest enclosing function call, `LIKE` or `IS
 NULL`, or ends the root: one select-list item, one `WHERE`, `HAVING`,

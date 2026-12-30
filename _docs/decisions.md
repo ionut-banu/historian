@@ -4403,11 +4403,14 @@ reading of any text whose first non-whitespace character is `-` and
 whose number is zero or absent is `-0.0`, and the integer reading is
 `0`. One rule covers #175 and #198.
 
-Measured on the pinned oracle (Python `sqlite3` 3.50.4, macOS arm64
-as pinned by #117; `float.hex()` and the class compared) against
-historian on `main` at ab10f57, once as SQL literals and once as a
-bound TEXT column of a stub table `t(s TEXT, i INTEGER, r REAL)`
-(results the same both ways), 39 texts times 23 operator shapes. The
+Measured on the pinned oracle (Python `sqlite3` 3.50.4, on Linux
+x86-64; `float.hex()` and the class compared) against historian on
+`main` at ab10f57: a sweep of 40 texts times 23 operator shapes, and
+then 17 texts times 49 expression shapes, with the text bound in a
+TEXT column of a stub table (`s TEXT`, as in
+`tests/differential/test_signed_zero_text.py`), and 15 further shapes
+written as SQL literals (the issue's own among them), which gave the
+same answers as the column. The
 sign is `-0.0`, historian `0.0`, for: `'-'`, `'-abc'`, `'- 0'`,
 `'--0'`, `'-.'`, `'-e5'`, `'-+0'`, `'-x'`, `'- 5'`, `'- -1'`, `'-e'`,
 `'-.e5'`, `'-.x'`, `'-,'`, `'-  '`, `'- '`, `'-\t'`, `'-\n'`,

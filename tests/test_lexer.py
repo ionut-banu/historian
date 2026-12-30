@@ -773,3 +773,12 @@ def test_realistic_query_tokenizes_as_expected():
     string_tokens = [t for t in tokens if t.type is TokenType.STRING]
     assert len(string_tokens) == 1
     assert string_tokens[0].text == "src/auth/%"
+
+
+# --- Quoted identifiers record that they were quoted (issue #187) ---------------
+
+
+def test_only_a_double_quoted_identifier_is_marked_quoted():
+    tokens = tokenize('true "true" TRUE')
+    assert [t.quoted for t in tokens[:3]] == [False, True, False]
+    assert [t.text for t in tokens[:3]] == ["true", "true", "TRUE"]

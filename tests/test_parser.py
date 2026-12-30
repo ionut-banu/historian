@@ -2254,3 +2254,13 @@ def test_bare_left_without_join_keeps_ordinary_parse_error():
 )
 def test_identifier_regression_still_parses(sql):
     _parse(sql)  # must not raise
+
+
+# --- A quoted bare name is marked, so it is never the keyword (issue #187) --------
+
+
+def test_a_quoted_bare_name_is_a_quoted_column_ref():
+    stmt = parse(tokenize('SELECT "true", true, blame.true FROM blame'))
+    refs = [item.expr for item in stmt.select_list]
+    assert [ref.quoted for ref in refs] == [True, False, False]
+    assert refs[2].table == "blame"

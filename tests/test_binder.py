@@ -3310,3 +3310,62 @@ def test_deep_chain_of_one_element_in_lists_with_errors_on_the_left(recursion_li
     expr = BinaryOp(op=Operator.ADD, left=node, right=ColumnRef(None, "ghost", _POS), position=_POS)
     with pytest.raises(BindError, match=r"^no such column: ghost$"):
         bind(_place("select", expr), SCHEMAS)
+
+
+# --- TRUE and FALSE (issue #187) ----------------------------------------------
+
+
+def _where_of(sql: str):
+    return _bind(sql).where
+
+
+def test_bare_true_and_false_bind_to_non_ordinal_integer_constants():
+    where = _where_of("SELECT path FROM blame WHERE TRUE")
+    assert isinstance(where, Literal) and where.value == 1 and where.ordinal_capable is False
+    where = _where_of("SELECT path FROM blame WHERE fAlSe")
+    assert isinstance(where, Literal) and where.value == 0 and where.ordinal_capable is False
+    assert type(where.value) is int
+
+
+def test_x_is_true_is_a_truth_node_not_is_one():
+    from historian.sql.ast import Is
+
+    where = _where_of("SELECT path FROM blame WHERE line_no IS NOT FALSE")
+    assert isinstance(where, Is) and where.truth is True and where.negated is True
+    assert where.right == Literal(0, where.right.position, ordinal_capable=False)
+    plain = _where_of("SELECT path FROM blame WHERE line_no IS 1")
+    assert isinstance(plain, Is) and plain.truth is False
+    for sql in (
+        "line_no IS +TRUE",
+        "line_no IS (1 + TRUE)",
+        "line_no IS -FALSE",
+        "line_no IS NULL",
+    ):
+        node = _where_of(f"SELECT path FROM blame WHERE {sql}")
+        assert isinstance(node, Is) and node.truth is False, sql
+
+
+def test_parenthesised_keyword_on_the_right_of_is_is_still_a_truth_test():
+    for sql in ("line_no IS (TRUE)", "line_no IS ((true))"):
+        assert _where_of(f"SELECT path FROM blame WHERE {sql}").truth is True
+
+
+def test_alias_beats_the_keyword_and_the_keyword_beats_nothing():
+    stmt = _bind("SELECT line_no AS true FROM blame WHERE true")
+    assert isinstance(stmt.where, BoundColumnRef) and stmt.where.name == "line_no"
+    stmt = _bind("SELECT 9 AS true, true FROM blame")
+    assert stmt.select_list[1].expr == Literal(1, stmt.select_list[1].expr.position, ordinal_capable=False)
+
+
+def test_quoted_qualified_and_called_names_are_never_the_keyword():
+    for sql in ('SELECT "true" FROM blame', "SELECT blame.false FROM blame"):
+        with pytest.raises(BindError, match="no such column"):
+            _bind(sql)
+    with pytest.raises(BindError, match="no such function: true"):
+        _bind("SELECT true() FROM blame")
+
+
+def test_the_keyword_is_not_an_order_by_ordinal():
+    stmt = _bind("SELECT path, line_no FROM blame ORDER BY true DESC")
+    (key,) = stmt.order_by
+    assert key.expr == Literal(1, key.expr.position, ordinal_capable=False)

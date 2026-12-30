@@ -136,6 +136,13 @@ def _literal_text(value: object) -> str:
     return str(value)
 
 
+def _truth_word(node: Is) -> str:
+    """The right side of a truth test (#187), as written: `TRUE` or
+    `FALSE`, not the integer it reads as."""
+    assert isinstance(node.right, Literal)
+    return "TRUE" if node.right.value == 1 else "FALSE"
+
+
 def _is_logical(expr: Expr) -> bool:
     return isinstance(expr, (And, Or, Not))
 
@@ -211,7 +218,7 @@ def _format(expr: Expr, slots: tuple[Expr, ...] | None) -> str:
             parts = [
                 (node.left, _PREC_OPERAND, None, node_slots),
                 " IS NOT " if node.negated else " IS ",
-                (node.right, _PREC_OPERAND, None, node_slots),
+                _truth_word(node) if node.truth else (node.right, _PREC_OPERAND, None, node_slots),
             ]
         elif isinstance(node, Like):
             prec = _PREC_EQUALITY

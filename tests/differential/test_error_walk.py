@@ -431,103 +431,107 @@ _CALLS = (
     ("count", "DISTINCT"),
     ("max", 1),
 )
+_KEYWORD_LEAVES = ("true", "FALSE")
+_KEYWORD_RIGHTS = ("TRUE", "FALSE", "(true)", "false")
 _BINARY = ("+", "*", "||", "=", "AND", "OR")
 
 
-def _tree(rnd: random.Random, depth: int, in_lists: bool = False) -> str:
+def _tree(rnd: random.Random, depth: int, in_lists: bool = False, keywords: bool = False) -> str:
     """A random tree. With *in_lists*, three non-leaf nodes in ten are a
     one-element `IN` list, its element most often a constant tree (see
     `_one_element_in`); without it, the draws are exactly the ones the
     first sweep was generated with, so its statements do not move."""
     if depth == 0 or rnd.random() < 0.25:
-        return rnd.choice(_LEAVES)
+        return rnd.choice(_LEAVES + _KEYWORD_LEAVES if keywords else _LEAVES)
     below = depth - 1
+    if keywords and rnd.random() < 0.12:
+        return f"({_tree(rnd, below, in_lists, keywords)} IS {rnd.choice(('', 'NOT '))}{rnd.choice(_KEYWORD_RIGHTS)})"
     if in_lists and rnd.random() < 0.3:
-        return _one_element_in(rnd, below)
+        return _one_element_in(rnd, below, keywords)
     pick = rnd.random()
     if pick < 0.32:
         name, arity = rnd.choice(_CALLS)
         if arity == "*":
             return f"{name}(*)"
         if arity == "DISTINCT":
-            return f"{name}(DISTINCT {_tree(rnd, below, in_lists)})"
-        return f"{name}({', '.join(_tree(rnd, below, in_lists) for _ in range(arity))})"
+            return f"{name}(DISTINCT {_tree(rnd, below, in_lists, keywords)})"
+        return f"{name}({', '.join(_tree(rnd, below, in_lists, keywords) for _ in range(arity))})"
     if pick < 0.40:
         form = rnd.randrange(3)
         if form == 0:
-            return f"({_tree(rnd, below, in_lists)} LIKE {_tree(rnd, below, in_lists)})"
+            return f"({_tree(rnd, below, in_lists, keywords)} LIKE {_tree(rnd, below, in_lists, keywords)})"
         if form == 1:
-            return f"({_tree(rnd, below, in_lists)} NOT LIKE {_tree(rnd, below, in_lists)})"
+            return f"({_tree(rnd, below, in_lists, keywords)} NOT LIKE {_tree(rnd, below, in_lists, keywords)})"
         return (
-            f"({_tree(rnd, below, in_lists)} LIKE {_tree(rnd, below, in_lists)}"
-            f" ESCAPE {_tree(rnd, below, in_lists)})"
+            f"({_tree(rnd, below, in_lists, keywords)} LIKE {_tree(rnd, below, in_lists, keywords)}"
+            f" ESCAPE {_tree(rnd, below, in_lists, keywords)})"
         )
     if pick < 0.47:
-        return f"({_tree(rnd, below, in_lists)} IS {rnd.choice(('', 'NOT '))}NULL)"
+        return f"({_tree(rnd, below, in_lists, keywords)} IS {rnd.choice(('', 'NOT '))}NULL)"
     if pick < 0.54:
-        right = rnd.choice(_IS_RIGHT) if rnd.random() < 0.7 else _tree(rnd, below, in_lists)
-        return f"({_tree(rnd, below, in_lists)} IS {rnd.choice(('', 'NOT '))}{right})"
+        right = rnd.choice(_IS_RIGHT + _KEYWORD_LEAVES if keywords else _IS_RIGHT) if rnd.random() < 0.7 else _tree(rnd, below, in_lists, keywords)
+        return f"({_tree(rnd, below, in_lists, keywords)} IS {rnd.choice(('', 'NOT '))}{right})"
     if pick < 0.60:
         return (
-            f"({_tree(rnd, below, in_lists)} {rnd.choice(('', 'NOT '))}BETWEEN"
-            f" {_tree(rnd, below, in_lists)} AND {_tree(rnd, below, in_lists)})"
+            f"({_tree(rnd, below, in_lists, keywords)} {rnd.choice(('', 'NOT '))}BETWEEN"
+            f" {_tree(rnd, below, in_lists, keywords)} AND {_tree(rnd, below, in_lists, keywords)})"
         )
     if pick < 0.66:
-        values = ", ".join(_tree(rnd, below, in_lists) for _ in range(rnd.randrange(1, 3)))
-        return f"({_tree(rnd, below, in_lists)} {rnd.choice(('', 'NOT '))}IN ({values}))"
+        values = ", ".join(_tree(rnd, below, in_lists, keywords) for _ in range(rnd.randrange(1, 3)))
+        return f"({_tree(rnd, below, in_lists, keywords)} {rnd.choice(('', 'NOT '))}IN ({values}))"
     if pick < 0.74:
-        return f"({rnd.choice(('-', '+', 'NOT '))}{_tree(rnd, below, in_lists)})"
-    return f"({_tree(rnd, below, in_lists)} {rnd.choice(_BINARY)} {_tree(rnd, below, in_lists)})"
+        return f"({rnd.choice(('-', '+', 'NOT '))}{_tree(rnd, below, in_lists, keywords)})"
+    return f"({_tree(rnd, below, in_lists, keywords)} {rnd.choice(_BINARY)} {_tree(rnd, below, in_lists, keywords)})"
 
 
 _CONSTANT_LEAVES = ("1", "-3", "'a'", "NULL")
 
 
-def _constant_tree(rnd: random.Random, depth: int) -> str:
+def _constant_tree(rnd: random.Random, depth: int, keywords: bool = False) -> str:
     """A tree with no column and no function call anywhere in it - what
     SQLite's parser counts as constant - rooted, more often than not, at
     a node that does not stop on a recorded error (`IS NULL`, `LIKE`)."""
     if depth == 0 or rnd.random() < 0.3:
-        return rnd.choice(_CONSTANT_LEAVES)
+        return rnd.choice(_CONSTANT_LEAVES + _KEYWORD_LEAVES if keywords else _CONSTANT_LEAVES)
     below = depth - 1
     pick = rnd.random()
     if pick < 0.35:
-        return f"({_constant_tree(rnd, below)} IS {rnd.choice(('', 'NOT '))}NULL)"
+        return f"({_constant_tree(rnd, below, keywords)} IS {rnd.choice(('', 'NOT '))}NULL)"
     if pick < 0.55:
         form = rnd.randrange(3)
         if form == 0:
-            return f"({_constant_tree(rnd, below)} LIKE {_constant_tree(rnd, below)})"
+            return f"({_constant_tree(rnd, below, keywords)} LIKE {_constant_tree(rnd, below, keywords)})"
         if form == 1:
-            return f"({_constant_tree(rnd, below)} NOT LIKE {_constant_tree(rnd, below)})"
+            return f"({_constant_tree(rnd, below, keywords)} NOT LIKE {_constant_tree(rnd, below, keywords)})"
         return (
-            f"({_constant_tree(rnd, below)} LIKE {_constant_tree(rnd, below)}"
-            f" ESCAPE {_constant_tree(rnd, below)})"
+            f"({_constant_tree(rnd, below, keywords)} LIKE {_constant_tree(rnd, below, keywords)}"
+            f" ESCAPE {_constant_tree(rnd, below, keywords)})"
         )
     if pick < 0.62:
-        return f"({_constant_tree(rnd, below)} IS {rnd.choice(('', 'NOT '))}{_constant_tree(rnd, below)})"
+        return f"({_constant_tree(rnd, below, keywords)} IS {rnd.choice(('', 'NOT '))}{_constant_tree(rnd, below, keywords)})"
     if pick < 0.69:
         return (
-            f"({_constant_tree(rnd, below)} {rnd.choice(('', 'NOT '))}BETWEEN"
-            f" {_constant_tree(rnd, below)} AND {_constant_tree(rnd, below)})"
+            f"({_constant_tree(rnd, below, keywords)} {rnd.choice(('', 'NOT '))}BETWEEN"
+            f" {_constant_tree(rnd, below, keywords)} AND {_constant_tree(rnd, below, keywords)})"
         )
     if pick < 0.80:
-        values = ", ".join(_constant_tree(rnd, below) for _ in range(rnd.randrange(1, 3)))
-        return f"({_constant_tree(rnd, below)} {rnd.choice(('', 'NOT '))}IN ({values}))"
+        values = ", ".join(_constant_tree(rnd, below, keywords) for _ in range(rnd.randrange(1, 3)))
+        return f"({_constant_tree(rnd, below, keywords)} {rnd.choice(('', 'NOT '))}IN ({values}))"
     if pick < 0.88:
         # The space keeps `- -3` from being read as a `--` comment.
-        return f"({rnd.choice(('-', '+', 'NOT'))} {_constant_tree(rnd, below)})"
-    return f"({_constant_tree(rnd, below)} {rnd.choice(_BINARY)} {_constant_tree(rnd, below)})"
+        return f"({rnd.choice(('-', '+', 'NOT'))} {_constant_tree(rnd, below, keywords)})"
+    return f"({_constant_tree(rnd, below, keywords)} {rnd.choice(_BINARY)} {_constant_tree(rnd, below, keywords)})"
 
 
-def _one_element_in(rnd: random.Random, depth: int) -> str:
+def _one_element_in(rnd: random.Random, depth: int, keywords: bool = False) -> str:
     """`x [NOT] IN (e)` with one element: a constant tree three times in
     four, which SQLite's parser rewrites to `x = +e`, else any tree,
     which it keeps as an `IN` list."""
     if rnd.random() < 0.75:
-        element = _constant_tree(rnd, depth)
+        element = _constant_tree(rnd, depth, keywords)
     else:
-        element = _tree(rnd, depth, True)
-    return f"({_tree(rnd, depth, True)} {rnd.choice(('', 'NOT '))}IN ({element}))"
+        element = _tree(rnd, depth, True, keywords)
+    return f"({_tree(rnd, depth, True, keywords)} {rnd.choice(('', 'NOT '))}IN ({element}))"
 
 
 SWEEP_SHAPES = (
@@ -549,7 +553,7 @@ _SWEEP_SEED = 144
 _SWEEP_TREES = 3000
 
 
-def _rejected_sweep(seed: int, in_lists: bool) -> list[str]:
+def _rejected_sweep(seed: int, in_lists: bool, keywords: bool = False) -> list[str]:
     """The sweep's statements SQLite rejects at prepare time, in
     generation order, each once."""
     conn = sqlite3.connect(":memory:")
@@ -558,8 +562,8 @@ def _rejected_sweep(seed: int, in_lists: bool) -> list[str]:
     seen: set[str] = set()
     rejected: list[str] = []
     for _ in range(_SWEEP_TREES):
-        t = _tree(rnd, 3, in_lists)
-        u = _tree(rnd, 2, in_lists)
+        t = _tree(rnd, 3, in_lists, keywords)
+        u = _tree(rnd, 2, in_lists, keywords)
         for shape in SWEEP_SHAPES:
             query = shape.format(t=t, u=u)
             if query in seen:
@@ -603,4 +607,23 @@ def test_in_sweep_size():
 
 @pytest.mark.parametrize("query", IN_SWEEP)
 def test_in_sweep(tiny_repo, empty_conn, query):
+    _assert_same_error(empty_conn, tiny_repo, query)
+
+
+# The third sweep (#187): `true`/`false` as leaves, as the right side of
+# `IS`, and `IS [NOT] TRUE|FALSE` as a node, with one-element `IN` lists
+# mixed in (a bare keyword in one is read as the keyword at parse time).
+# Its own seed, so the earlier sweeps' statements stay what they were.
+
+_KEYWORD_SWEEP_SEED = 187
+
+KEYWORD_SWEEP = _rejected_sweep(_KEYWORD_SWEEP_SEED, in_lists=True, keywords=True)
+
+
+def test_keyword_sweep_size():
+    assert len(KEYWORD_SWEEP) >= 20_000
+
+
+@pytest.mark.parametrize("query", KEYWORD_SWEEP)
+def test_keyword_sweep(tiny_repo, empty_conn, query):
     _assert_same_error(empty_conn, tiny_repo, query)

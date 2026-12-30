@@ -4385,3 +4385,74 @@ Measured on the pinned oracle (Python `sqlite3` 3.50.4, `tests/oracle.py`'s modu
 Decision. (1) #191 has no code change. (2) What it leaves is a differential file, `tests/differential/test_fold_propagation.py`, which pins the shapes above with the oracle's outcome pinned first, so a later change that makes propagation read an unfolded tree, or a fold that ignores a call, fails; `test_parse_time_fold.py` already pins four of them (`PROPAGATION`) and keeps them. (3) The spec's note in "Parse-time folds" names that file instead of the issue.
 
 Alternatives. (a) Close #191 as fixed with no test: rejected, the four shapes `test_parse_time_fold.py` pins do not cover a source in each position, under `NOT`/`OR`, in `HAVING`, behind a blocking call or in a second pass, and these are exactly where a future change to the order of the passes would break. (b) Fold again inside the planner before propagation: rejected, #185 decided one fold, the parser's.
+
+2026-12-30 - A minus with no number reads as REAL -0.0 against a REAL partner, the same rule as an integer-looking signed zero (#198)
+
+Issue #198, found by QA on #175: `'-' * 1.0` is `-0.0` on SQLite
+3.50.4 and historian returned `0.0`. The owner's rule is Replicate.
+#175 had scoped itself to "integer-looking" signed zeros, which
+`_is_negative_zero_text` takes from `_scan_number` returning the int
+`0`; text with no number at all never reaches that test because
+`_scan_number` returns `None`, so `arithmetic_operand` gives the int
+`0` and the sign is lost. SQLite's text-to-REAL conversion
+(`sqlite3AtoF`, modelled by `src/historian/atof.py`) reads the sign
+first and applies it to a zero significand whether or not a digit was
+found (`atof.text_to_real('-')` is already `-0.0`; the return code
+that says "no number" is ignored by the arithmetic path), so the REAL
+reading of any text whose first non-whitespace character is `-` and
+whose number is zero or absent is `-0.0`, and the integer reading is
+`0`. One rule covers #175 and #198.
+
+Measured on the pinned oracle (Python `sqlite3` 3.50.4, macOS arm64
+as pinned by #117; `float.hex()` and the class compared) against
+historian on `main` at ab10f57, once as SQL literals and once as a
+bound TEXT column of a stub table `t(s TEXT, i INTEGER, r REAL)`
+(results the same both ways), 39 texts times 23 operator shapes. The
+sign is `-0.0`, historian `0.0`, for: `'-'`, `'-abc'`, `'- 0'`,
+`'--0'`, `'-.'`, `'-e5'`, `'-+0'`, `'-x'`, `'- 5'`, `'- -1'`, `'-e'`,
+`'-.e5'`, `'-.x'`, `'-,'`, `'-  '`, `'- '`, `'-\t'`, `'-\n'`,
+`'-\x00'`, `'-\xa0'`, `'-<U+1F600>'`, a non-ASCII digit after the
+minus (Arabic-Indic `3`, fullwidth `1`), and each of those behind
+leading whitespace (`' -'`, `' - '`, `'\t-'`, `'\n-'`, `'\x0b-'`,
+`'\x0c-'`, `'\r-'`, `'  \t\n-'`), in `s * 1.0`, `1.0 * s`,
+`s - 0.0`, `s / 1.0`, `s * 5.0`, `s * 0.0`, `s * '1.0'`,
+`s + '-0.0'`, `s * 1.0 * 1`, and downstream of any of those (`+(s *
+1.0)`, `(s * 1.0) + (s * 1.0)`, `min`/`max` over `s * 1.0`, and
+`s * 1.` and `s * .5`); `0.0`, historian `-0.0`, for `s * -1.0`,
+`s * '-1.0'`, `s * 1.0 * -1.0` and `(s * 1.0) / -1`. Unchanged, so
+the rule's edges: `0.0` in both for `'+-0'`, `'+'`, `'+abc'`, `''`,
+`'abc'`, `'a-'`, a no-break space (`'\xa0-'`), an em space
+(`'\u2003-'`), a `\x1c`, `\x1f`, `\x85` or `\x00` before the minus (so
+the whitespace set is the six ASCII characters space, `\t`, `\n`,
+`\v`, `\f`, `\r`, already `_NUMERIC_WHITESPACE`'s) and for every
+text with a number after the minus (`'-.5'`, `'-5'`, `'-5x'`, `'-1'`,
+`'-0.0'`, already right, or the #175 shapes, already fixed). Not
+affected, matching today: `s + 0.0` and `0.0 + s` (`-0.0 + 0.0` is
+`0.0`), `0.0 - s`, `1.0 / s` (NULL), `s % 1.5` and `1.5 % s` (`%`
+reads the integer), `-s`, `s * 1`, `s + 0`, `s * s` (both integer),
+`(s * 1.0) * (s * 1.0)`, `(s * 1.0) - (s * 1.0)`, `s - 0.0 + 0.0`,
+`-(s * 1.0)`, `(s * 1.0) || ''` (`'0.0'`: SQLite prints `-0.0` as
+`0.0`), `s = 0.0`, `s * 1.0 = 0.0` (true), `s * 1.0 < 0.0` (false),
+`BETWEEN`, `IN`, and the aggregates `sum(s)`, `avg(s)`, `min(s)`,
+`max(s)`, `count(s)`, `sum(s * 1.0)`, `avg(s * 1.0)`, `sum(s / 1.0)`,
+`sum(s * -1.0)` over every column mix tried. The functions `abs`,
+`round`, `coalesce`, `printf`, `typeof` and the other built-ins,
+`CAST` and `CASE` are not v1 grammar and were not compared.
+
+Decision. (1) The rule: a TEXT operand of `+ - * /` whose first
+character after ASCII whitespace is `-` and which `_scan_number`
+reads as no number at all is, like the integer-looking signed zero,
+the INTEGER `0` against an integer partner and the REAL `-0.0`
+against a REAL partner (a REAL value, a computed REAL, or TEXT that
+scans to REAL). The spec paragraph from #175 is rewritten to cover
+both shapes. (2) The seam is `_is_negative_zero_text`: it returns
+`True` also when `_scan_number` returns `None` and the first
+non-whitespace character is `-`; `_arithmetic_operands` is
+unchanged. (3) `%` (which reads the integer), unary minus, `sum`,
+`avg`, affinity and comparison do not change. (4) Nothing here is
+platform-dependent: the sign of the zero comes from `sqlite3AtoF`'s
+sign handling, not from its double-double arithmetic that #176 asks
+about, so no other platform's oracle is needed to pin it. Rejected:
+treating only `'-'` and the shapes the issue listed, since the
+measured rule is one condition, and any shape left out would
+reproduce the bug.

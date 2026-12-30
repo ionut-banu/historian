@@ -781,16 +781,14 @@ def _visit_is(
     ones that are ordinary (rule 6). Rule 4: `IS NULL` walks its
     operand whatever is recorded, an ABORT in it stopping there. Rule 5:
     a bare column on the right is resolved first. A truth test whose
-    right side is the folded `y IN ()` (#187) does not trip, like the
-    keyword reached through a name (`_visit_is_column`)."""
+    right side is the folded `y IN ()` (#187) is an ordinary node
+    (rule 6): only the keyword reached through a name does not trip
+    (`_visit_is_column`)."""
     if _is_null_test(node):
         _push_operands(node, _RETURN, permission, children(node), pending)
         return None, False
     if isinstance(node.right, ColumnRef) and node.right.table is None:
         return _visit_is_column(node, node.right, permission, tripped, ctx, pending)
-    if _is_truth_literal(node.right):
-        _push_operands(node, _REBUILD, permission, children(node), pending)
-        return None, False
     return None
 
 

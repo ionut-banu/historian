@@ -1364,7 +1364,8 @@ walk does after an error depends on the node it meets:
    that names no column or alias does resolve: it is the keyword (§3,
    "`NOT`, `TRUE` and `FALSE`"), and the node is then a truth test that
    does not ABORT on a recorded error but walks `x` (`nofn(1) + (ghost
-   IS TRUE)` is `no such column: ghost`); so is `x IS (y IN ())`.
+   IS TRUE)` is `no such column: ghost`). A folded `y IN ()` on the
+   right (a truth test too) is an ordinary node, rule 6.
 6. Every other node ABORTs at once if an error is already recorded;
    otherwise it walks its children and passes an ABORT up.
 7. `x IN (e)` and `x NOT IN (e)`, with one element and that element

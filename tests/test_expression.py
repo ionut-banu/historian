@@ -914,6 +914,76 @@ def test_unary_minus_over_a_text_integer_zero_stays_integer():
         assert result == 0
 
 
+# --- Text with a minus and no number reads -0.0 against a REAL (issue #198)
+#
+# Checked with `tests/oracle.py`, REALs by `float.hex()`: `'-' * 1.0`
+# is `-0.0`, `'-' * 1` is the INTEGER `0`. Whitespace before the minus
+# is exactly space, \t, \n, \v, \f, \r.
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["-", "-abc", "- 0", "--0", "-.", "-e5", "-+0", "-x", "- 5", " -", "\t\n\v\f\r -",
+     "-\x00", "-\xa0", "-\U0001f600", "-\uff11", "-\u0661"],
+)
+def test_text_minus_without_a_number_is_negative_zero_against_real(text):
+    from historian.exec.expression import evaluate
+
+    for expr in (
+        _bin(Operator.MUL, _lit(text), _lit(1.0)),
+        _bin(Operator.MUL, _lit(1.0), _lit(text)),
+        _bin(Operator.ADD, _lit(text), _lit("-0.0")),
+        _bin(Operator.SUB, _lit(text), _lit(0.0)),
+    ):
+        result = evaluate(expr, _ROW, _SCHEMA)
+        assert type(result) is float
+        assert result.hex() == "-0x0.0p+0"
+    flipped = evaluate(_bin(Operator.MUL, _lit(text), _lit(-1.0)), _ROW, _SCHEMA)
+    assert type(flipped) is float
+    assert flipped.hex() == "0x0.0p+0"
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["+", "+-0", "+abc", "", " ", "abc", "a-", "\xa0-", "\u2003-", "\x1c-", "\x1f-", "\x85-", "\x00-"],
+)
+def test_text_without_a_minus_after_whitespace_is_positive_zero_against_real(text):
+    from historian.exec.expression import evaluate
+
+    result = evaluate(_bin(Operator.MUL, _lit(text), _lit(1.0)), _ROW, _SCHEMA)
+    assert type(result) is float
+    assert result.hex() == "0x0.0p+0"
+
+
+def test_text_minus_without_a_number_is_integer_zero_against_an_integer():
+    from historian.exec.expression import evaluate
+
+    for expr in (
+        _bin(Operator.MUL, _lit("-"), _lit(1)),
+        _bin(Operator.ADD, _lit("-"), _lit(0)),
+        _bin(Operator.MUL, _lit("-"), _lit("-")),
+        _neg(_lit("-")),
+    ):
+        result = evaluate(expr, _ROW, _SCHEMA)
+        assert type(result) is int
+        assert result == 0
+
+
+def test_text_minus_without_a_number_keeps_the_rest_of_the_rule():
+    from historian.exec.expression import evaluate
+
+    plus = evaluate(_bin(Operator.ADD, _lit("-"), _lit(0.0)), _ROW, _SCHEMA)
+    assert type(plus) is float and plus.hex() == "0x0.0p+0"
+    minus_text = evaluate(_bin(Operator.SUB, _lit(0.0), _lit("-")), _ROW, _SCHEMA)
+    assert type(minus_text) is float and minus_text.hex() == "0x0.0p+0"
+    assert evaluate(_bin(Operator.DIV, _lit(1.0), _lit("-")), _ROW, _SCHEMA) is None
+    assert evaluate(_bin(Operator.MOD, _lit(1.5), _lit("-")), _ROW, _SCHEMA) is None
+    assert evaluate(_bin(Operator.MUL, _lit(None), _lit(1.0)), _ROW, _SCHEMA) is None
+    for number, expected in (("-.5", "-0x1.0000000000000p-1"), ("-5", "-0x1.4000000000000p+2")):
+        result = evaluate(_bin(Operator.MUL, _lit(number), _lit(1.0)), _ROW, _SCHEMA)
+        assert result.hex() == expected
+
+
 def test_unary_minus_over_a_computed_nan_is_still_null():
     """A NaN operand (never a stored value, but one the evaluator must
     not let out) negates to NULL, as before."""

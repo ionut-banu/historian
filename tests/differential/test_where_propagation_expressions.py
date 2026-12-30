@@ -30,8 +30,9 @@ current `main`, where historian returned no rows for every raising one.
 
 Out of scope here: the contradiction family (pinned in
 `test_contradiction_folding.py`, #180), which conjuncts are
-sources after SQLite's parse-time `AND 0` / `IN ()` folds (#191), and
-folding a constant expression to a literal for the scan (#199).
+sources after SQLite's parse-time `AND 0` / `IN ()` folds (pinned in
+`test_fold_propagation.py`, #191), and folding a constant expression
+to a literal for the scan (#199).
 """
 
 from __future__ import annotations

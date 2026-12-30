@@ -1048,9 +1048,10 @@ columns that do not exist, `nofn` a function that does not.
   What was in it also no longer counts as a column: `SELECT path AND
   0, count(*) FROM blame` is accepted (no bare column is left),
   `WHERE path = 'a' AND 0` is the one term `0`, so the scan is offered
-  nothing, a propagation source inside a folded `AND` is no source (`ERR AND (0
-  AND path = 'x')`, #191), and `(zz1 AND 0) IS NULL` is a constant
-  element for the one-element `IN` rule of #144.
+  nothing, a propagation source inside a folded `AND` is no source
+  (`ERR AND (0 AND path = 'x')`, pinned in
+  `tests/differential/test_fold_propagation.py`), and `(zz1 AND 0) IS
+  NULL` is a constant element for the one-element `IN` rule of #144.
 - **A folded `AND` is an integer literal where one is read.** `ORDER
   BY path AND 0`, `ORDER BY (path AND 0)`, `ORDER BY 1 AND 0` and `GROUP
   BY zz1 AND 0` are the out-of-range ordinal error of `ORDER BY 0` and

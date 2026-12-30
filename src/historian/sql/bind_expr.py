@@ -366,9 +366,9 @@ def keyword_literal(ref: ColumnRef) -> Literal | None:
         return None
     name = ascii_fold(ref.name)
     if name == "true":
-        return Literal(1, ref.position, ordinal_capable=False)
+        return Literal(1, ref.position, ordinal_capable=False, keyword=True)
     if name == "false":
-        return Literal(0, ref.position, ordinal_capable=False)
+        return Literal(0, ref.position, ordinal_capable=False, keyword=True)
     return None
 
 
@@ -726,7 +726,7 @@ def _visit_is_column(
     if error is not None:
         return error, True
     assert bound is not None
-    if tripped and not _is_truth_literal(bound):
+    if tripped and not _is_keyword(bound):
         return None, True
     pending.append((node, _REBUILD, permission))
     pending.append((bound, _IS_RIGHT, permission))
@@ -781,14 +781,18 @@ def _visit_is(
     ones that are ordinary (rule 6). Rule 4: `IS NULL` walks its
     operand whatever is recorded, an ABORT in it stopping there. Rule 5:
     a bare column on the right is resolved first. A truth test whose
-    right side is the folded `y IN ()` (#187) is an ordinary node
-    (rule 6): only the keyword reached through a name does not trip
-    (`_visit_is_column`)."""
+    right side is the keyword already (a bare `true` inside a one-element
+    `IN`, converted by `_leading_keywords`, #187) does not trip, like
+    the keyword reached through a name (`_visit_is_column`); over the
+    folded `y IN ()` it is an ordinary node (rule 6)."""
     if _is_null_test(node):
         _push_operands(node, _RETURN, permission, children(node), pending)
         return None, False
     if isinstance(node.right, ColumnRef) and node.right.table is None:
         return _visit_is_column(node, node.right, permission, tripped, ctx, pending)
+    if _is_keyword(node.right):
+        _push_operands(node, _REBUILD, permission, children(node), pending)
+        return None, False
     return None
 
 
@@ -832,6 +836,11 @@ def _visit(
     else:
         _push_operands(node, _REBUILD, permission, operands, pending)
     return None, False
+
+
+def _is_keyword(expr: Expr) -> bool:
+    """The keyword `TRUE`/`FALSE` itself, not the `IN ()` fold."""
+    return isinstance(expr, Literal) and expr.keyword
 
 
 def _is_truth_literal(expr: Expr) -> bool:

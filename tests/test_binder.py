@@ -3332,7 +3332,7 @@ def test_x_is_true_is_a_truth_node_not_is_one():
 
     where = _where_of("SELECT path FROM blame WHERE line_no IS NOT FALSE")
     assert isinstance(where, Is) and where.truth is True and where.negated is True
-    assert where.right == Literal(0, where.right.position, ordinal_capable=False)
+    assert where.right == Literal(0, where.right.position, ordinal_capable=False, keyword=True)
     plain = _where_of("SELECT path FROM blame WHERE line_no IS 1")
     assert isinstance(plain, Is) and plain.truth is False
     for sql in (
@@ -3354,7 +3354,7 @@ def test_alias_beats_the_keyword_and_the_keyword_beats_nothing():
     stmt = _bind("SELECT line_no AS true FROM blame WHERE true")
     assert isinstance(stmt.where, BoundColumnRef) and stmt.where.name == "line_no"
     stmt = _bind("SELECT 9 AS true, true FROM blame")
-    assert stmt.select_list[1].expr == Literal(1, stmt.select_list[1].expr.position, ordinal_capable=False)
+    assert stmt.select_list[1].expr == Literal(1, stmt.select_list[1].expr.position, ordinal_capable=False, keyword=True)
 
 
 def test_quoted_qualified_and_called_names_are_never_the_keyword():
@@ -3368,4 +3368,4 @@ def test_quoted_qualified_and_called_names_are_never_the_keyword():
 def test_the_keyword_is_not_an_order_by_ordinal():
     stmt = _bind("SELECT path, line_no FROM blame ORDER BY true DESC")
     (key,) = stmt.order_by
-    assert key.expr == Literal(1, key.expr.position, ordinal_capable=False)
+    assert key.expr == Literal(1, key.expr.position, ordinal_capable=False, keyword=True)

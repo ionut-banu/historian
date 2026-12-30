@@ -200,12 +200,17 @@ class Literal(Expr):
     `ORDER BY`/`GROUP BY` and `LIMIT` read a `TK_INTEGER` as a position
     or a literal and these are not one; the `AND` fold's `0` is. The
     right side of an `IS` that is such a literal makes `Is.truth`.
+    `keyword` is True for the keyword only, not the `IN ()` fold: the
+    error walk treats an `IS` over the keyword as one that does not trip
+    on a recorded error (spec §3 "Errors", rule 5), over the fold as an
+    ordinary node.
     """
 
     value: Value
     position: Position
     int64_min_spelling: bool = False
     ordinal_capable: bool = True
+    keyword: bool = False
 
 
 @dataclass(frozen=True)

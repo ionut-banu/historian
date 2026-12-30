@@ -112,6 +112,7 @@ _SAMPLES: dict[tuple[type, str], tuple[object, object]] = {
     (Literal, "value"): (1, 2),
     (Literal, "int64_min_spelling"): (False, True),
     (Literal, "ordinal_capable"): (True, False),
+    (Literal, "keyword"): (False, True),
     (ColumnRef, "table"): (None, "blame"),
     (ColumnRef, "name"): ("path", "line_no"),
     (ColumnRef, "quoted"): (False, True),

@@ -71,9 +71,12 @@ ORDER BY <expr | ordinal> [ASC | DESC], ...
 LIMIT    <n> [OFFSET <n>]
 ```
 
-Expressions: column references, literals, `AND`/`OR`/`NOT`, comparison
-operators, `LIKE [ESCAPE <expr>]`, `IN`, `BETWEEN`, `IS NULL`/`IS NOT
-NULL`, arithmetic, string concatenation, `CASE`.
+Expressions: column references, literals (numbers, strings, `NULL`,
+`TRUE`, `FALSE`), `AND`/`OR`/`NOT`, comparison operators, `LIKE [ESCAPE
+<expr>]`, `IN`, `BETWEEN`, `IS NULL`/`IS NOT NULL`, `IS [NOT]
+TRUE`/`FALSE`, arithmetic, string concatenation, `CASE`. SQLite's other
+spellings and operators are not v1 until named here; `_docs/decisions.md`,
+2026-12-30, lists the ones found missing.
 
 Aggregates: `count`, `sum`, `avg`, `min`, `max`.
 
@@ -619,6 +622,35 @@ Aggregate edge cases, which differential tests will find immediately:
 Frozen dataclasses, one per node. Expressions and statements are
 separate hierarchies. The AST records source positions so errors can
 point at the offending text.
+
+### `NOT`, `TRUE` and `FALSE` (#187)
+
+**`NOT` binds like SQLite's.** Prefix `NOT` sits above `AND` and below
+every other operator, and it may begin the right operand of any binary
+operator, `IS [NOT]`, a `LIKE` pattern or `ESCAPE`, a `BETWEEN` bound,
+and a unary `+`/`-`. Its operand then runs as far as everything
+tighter than `NOT` runs, so `1 + NOT 0 + 1` is `1 + NOT (0 + 1)`, `1
++ NOT 0 = 1` is `1 + NOT (0 = 1)`, and `1 + NOT 0 AND 0` is `(1 + NOT
+0) AND 0`. Heights are counted as for any other node (§3, "Errors").
+
+**`TRUE` and `FALSE`** are SQLite's names for the integers 1 and 0,
+read only when nothing else has the name: a bare, unquoted `true` or
+`false`, in any case, is the keyword unless a real column, or in a
+clause where select-list aliases resolve a select-list alias, has that
+name, in that order. A quoted name and a qualified one (`blame.true`)
+are never the keyword, and `true()` is a call. The keyword is an
+ordinary constant that is never an `ORDER BY`/`GROUP BY` ordinal
+(`ORDER BY true` is not `ORDER BY 1`).
+
+**`x IS [NOT] TRUE|FALSE`** is a truth test, not the `x IS 1` that the
+integer value would give. It applies when the right side of `IS` or `IS
+NOT`, with parentheses and `COLLATE` stripped, is the keyword (`2 IS
+TRUE` is 1, `2 IS (TRUE)` is 1, `2 IS +TRUE` and `2 IS 1 + TRUE` are
+`IS` against an integer). `x IS TRUE` is true when `x` is not `NULL`
+and reads as a nonzero number (`'1'` is true, `'a'` is false, `2.5` is
+true); `x IS FALSE` when `x` is not `NULL` and reads as zero; `IS NOT`
+negates. It is never `NULL`. When the name is a column or alias, `x IS
+true` is the ordinary `IS`.
 
 ### One plan representation, not two
 
@@ -1282,7 +1314,9 @@ has `GROUP BY` or an aggregate call in its select list; in a
 non-aggregate query an aggregate call in `WHERE` is reported at
 `WHERE`'s turn). Within an `ORDER BY` or `GROUP BY` clause the terms
 are taken left to right, and an integer term below 1 or above 65535
-is rejected at its own turn; any other out-of-range ordinal comes
+is rejected at its own turn (an integer literal above 2147483647, with
+any unary `+`/`-` around it, is no ordinal at all but a constant
+expression, #187); any other out-of-range ordinal comes
 after every term's name errors, and in `GROUP BY` an ordinal before an
 aggregate key, and an aggregate key before an alias reached inside a
 larger `GROUP BY` term (`_docs/decisions.md`, 2026-10-07, #144 and
@@ -1318,7 +1352,9 @@ walk does after an error depends on the node it meets:
 4. `x IS NULL` and `x IS NOT NULL` walk `x` whatever is recorded, and
    return normally.
 5. `x IS y` and `x IS NOT y` with `y` a bare column name resolve `y`
-   first, and ABORT if it does not resolve.
+   first, and ABORT if it does not resolve. A bare `true` or `false`
+   that names no column or alias does resolve: it is the keyword (§3,
+   "`NOT`, `TRUE` and `FALSE`").
 6. Every other node ABORTs at once if an error is already recorded;
    otherwise it walks its children and passes an ABORT up.
 7. `x IN (e)` and `x NOT IN (e)`, with one element and that element

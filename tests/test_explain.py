@@ -359,3 +359,29 @@ def test_a_raising_constant_is_printed_and_never_evaluated():
     lines = _explain("SELECT path FROM blame WHERE line_no = ('a' LIKE 'a' ESCAPE 'ab') AND line_no > 5")
     assert lines[1] == "  ConstantGuard (('a' LIKE 'a' ESCAPE 'ab') > 5)"
     assert lines[2] == "    Filter (line_no = ('a' LIKE 'a' ESCAPE 'ab') AND ('a' LIKE 'a' ESCAPE 'ab') > 5)"
+
+
+# --- truth tests (#187) -----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "sql, text",
+    [
+        ("line_no IS TRUE", "line_no IS TRUE"),
+        ("line_no IS FALSE", "line_no IS FALSE"),
+        ("line_no IS NOT TRUE", "line_no IS NOT TRUE"),
+        ("line_no IS NOT FALSE", "line_no IS NOT FALSE"),
+        ("line_no IS (TRUE)", "line_no IS TRUE"),
+        ("line_no IS 1", "line_no IS 1"),
+        ("line_no IS NOT 0", "line_no IS NOT 0"),
+    ],
+)
+def test_truth_test_prints_the_word_and_a_plain_is_prints_its_literal(sql, text):
+    assert _where(sql) == text
+
+
+def test_truth_test_in_a_conjunction_prints_the_word():
+    assert (
+        _where("path = 'src/utils.py' AND line_no IS NOT FALSE")
+        == "path = 'src/utils.py' AND line_no IS NOT FALSE"
+    )

@@ -3614,3 +3614,54 @@ def test_signed_zero_text_other_users_still_see_the_integer():
     for text in ("5", "-0.0", "-0e0"):
         assert arithmetic_operand(text) == float(text) or text == "5"
     assert type(_eval_arith(Operator.MUL, "5", 1.0)) is float
+
+
+# --- The truth test (issue #187) -------------------------------------------------
+
+
+def _truth(left, which: int, negated: bool) -> Is:
+    return Is(
+        left=left,
+        right=Literal(which, _POS, ordinal_capable=False),
+        negated=negated,
+        position=_POS,
+        truth=True,
+    )
+
+
+@pytest.mark.parametrize(
+    ("value", "is_true", "is_false"),
+    [
+        (None, 0, 0),
+        (0, 0, 1),
+        (1, 1, 0),
+        (2, 1, 0),
+        (-1, 1, 0),
+        (0.0, 0, 1),
+        (2.5, 1, 0),
+        ("1", 1, 0),
+        ("0", 0, 1),
+        ("a", 0, 1),
+        ("0.5", 1, 0),
+        (" 1", 1, 0),
+        ("1abc", 1, 0),
+        ("", 0, 1),
+    ],
+)
+def test_truth_test_values_match_sqlite(value, is_true, is_false):
+    """Measured with `tests/oracle.py`: `v IS TRUE`, `v IS FALSE` and
+    their `NOT` forms, never NULL."""
+    from historian.exec.expression import evaluate
+
+    assert evaluate(_truth(_lit(value), 1, False), _ROW, _SCHEMA) == is_true
+    assert evaluate(_truth(_lit(value), 0, False), _ROW, _SCHEMA) == is_false
+    assert evaluate(_truth(_lit(value), 1, True), _ROW, _SCHEMA) == 1 - is_true
+    assert evaluate(_truth(_lit(value), 0, True), _ROW, _SCHEMA) == 1 - is_false
+
+
+def test_truth_test_is_not_is_against_the_integer():
+    from historian.exec.expression import evaluate
+
+    plain = Is(left=_lit(2), right=_lit(1), negated=False, position=_POS)
+    assert evaluate(plain, _ROW, _SCHEMA) == 0
+    assert evaluate(_truth(_lit(2), 1, False), _ROW, _SCHEMA) == 1

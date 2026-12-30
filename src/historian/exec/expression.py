@@ -1394,8 +1394,22 @@ def _finish_is(expr: Is, left_result: Value | Bool3, right_result: Value | Bool3
     affinity algorithm as `=`/`<>` before calling `values.is_`/
     `values.is_not` - confirmed against `sqlite3`: `5 IS '5'` is
     `FALSE` like `5 = '5'`, but `n IS '5'` (INTEGER column) is `TRUE`."""
+    if expr.truth:
+        return _finish_truth(expr, left_result, right_result)
     left, right = _affinity_pair(expr.left, left_result, expr.right, right_result, schema)
     return values.is_not(left, right) if expr.negated else values.is_(left, right)
+
+
+def _finish_truth(expr: Is, left_result: Value | Bool3, right_result: Value | Bool3) -> bool:
+    """`x IS [NOT] TRUE|FALSE` (#187, SQLite's `TK_TRUTH`): never NULL.
+    `IS TRUE` holds when `x` is not NULL and reads as true, `IS FALSE`
+    when it is not NULL and reads as false - the reading `WHERE` gives
+    a value (`coerce_to_bool3`); `IS NOT` negates. No affinity is
+    applied: `'1' IS TRUE` is a test of the text's number."""
+    reading = coerce_to_bool3(left_result)
+    wanted = right_result == 1
+    holds = reading is not None and reading is wanted
+    return not holds if expr.negated else holds
 
 
 # --- SQLite's number-to-text conversion, shared by ||, text affinity, --

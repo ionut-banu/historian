@@ -170,6 +170,7 @@ directly: only the 26 ASCII letters move, nothing else is consulted.
 
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass, field
 
 from historian.ascii import ascii_fold
@@ -200,6 +201,7 @@ from historian.sql.walk import (
     contains_aggregate,
     is_aggregate_call,
     is_constant,
+    replace_nodes,
     resolution_children,
     with_resolution_children,
 )
@@ -355,6 +357,30 @@ def _find_alias_expr(name: str, ctx: _Context) -> Expr | None:
     return None
 
 
+def keyword_literal(ref: ColumnRef) -> Literal | None:
+    """`TRUE`/`FALSE` (#187): the integer constant a bare, unquoted,
+    unqualified name stands for when no column and no alias has it, in
+    any ASCII case. A `Literal` that is no ordinal (`ordinal_capable`
+    False), SQLite's `TK_TRUEFALSE`; `None` for any other name."""
+    if ref.table is not None or ref.quoted:
+        return None
+    name = ascii_fold(ref.name)
+    if name == "true":
+        return Literal(1, ref.position, ordinal_capable=False, keyword=True)
+    if name == "false":
+        return Literal(0, ref.position, ordinal_capable=False, keyword=True)
+    return None
+
+
+def _nothing_resolved(ref: ColumnRef, available: tuple[str, ...]) -> tuple[Expr | None, BindError | None]:
+    """No column and no alias has `ref`'s name: the keyword if it is
+    one, else `no such column` (#187)."""
+    keyword = keyword_literal(ref)
+    if keyword is not None:
+        return keyword, None
+    return None, _column_error(ref, available)
+
+
 def _resolve_column(ref: ColumnRef, ctx: _Context) -> tuple[Expr | None, BindError | None]:
     """Resolve `ref` to a bound column or, with `ctx.alias_fallback`, a
     select-list alias's bound expression - see the module docstring's
@@ -378,10 +404,13 @@ def _resolve_column(ref: ColumnRef, ctx: _Context) -> tuple[Expr | None, BindErr
     alias wins instead - confirmed against `sqlite3`, the one clause
     where the four are not uniform).
 
-    With `ctx.columns_visible` off (LIMIT/OFFSET) nothing resolves.
+    With `ctx.columns_visible` off (LIMIT/OFFSET) no column or alias
+    resolves. A name nothing else has, `true` or `false`, is then the
+    keyword (`keyword_literal`), last in the order: real column, alias
+    (in `ORDER BY` the other way round), keyword (#187).
     """
     if not ctx.columns_visible:
-        return None, _column_error(ref, ())
+        return _nothing_resolved(ref, ())
     if ref.table is not None and not _same_name(ref.table, ctx.table_name):
         return None, _column_error(ref, ctx.schema.names)
     column_match = _lookup_column(ref, ctx)
@@ -396,7 +425,7 @@ def _resolve_column(ref: ColumnRef, ctx: _Context) -> tuple[Expr | None, BindErr
         return first, None
     if second is not None:
         return second, None
-    return None, _column_error(ref, ctx.schema.names)
+    return _nothing_resolved(ref, ctx.schema.names)
 
 
 def _bind_star(star: Star, ctx: _Context) -> list[BoundColumnRef]:
@@ -696,13 +725,38 @@ def _visit_is_column(
     bound, error = _bind_column(right, ctx, permission)
     if error is not None:
         return error, True
-    if tripped:
-        return None, True
     assert bound is not None
+    if tripped and not _is_keyword(bound):
+        return None, True
     pending.append((node, _REBUILD, permission))
     pending.append((bound, _IS_RIGHT, permission))
     pending.append((node.left, _VISIT, permission))
     return None, False
+
+
+def _leading_keywords(element: Expr) -> Expr:
+    """*element*, the sole element of an `x IN (e)` list, with the
+    keyword read where SQLite's parser reads it (#187): while it asks
+    whether `e` is constant it turns every bare `true`/`false` into the
+    keyword in place, in `resolution_children` order, until the first
+    name that is not the keyword (any other column reference, quoted or
+    qualified names included). So `x IN (true + b)` reads the keyword
+    whatever columns exist, `x IN (b + true)` the column `true`. Only a
+    one-element list asks; `x IN (true, 1)` reads a column `true`."""
+    replacements: dict[int, Expr] = {}
+    pending: list[Expr] = [element]
+    while len(pending) > 0:
+        node = pending.pop()
+        if isinstance(node, ColumnRef):
+            keyword = keyword_literal(node)
+            if keyword is None:
+                break
+            replacements[id(node)] = keyword
+            continue
+        pending.extend(reversed(resolution_children(node)))
+    if len(replacements) == 0:
+        return element
+    return replace_nodes(element, replacements)
 
 
 def _visit_one_element_in(node: In, element: Expr, permission: int, pending: _Pending) -> None:
@@ -712,10 +766,34 @@ def _visit_one_element_in(node: In, element: Expr, permission: int, pending: _Pe
     matters - so a chain of nested one-element lists is not checked once
     per level: an `IN` met with an error recorded trips at its own visit
     and never reaches its `+`."""
+    element = _leading_keywords(element)
+    node = dataclasses.replace(node, values=(element,))
     pending.append((node, _REBUILD, permission))
     pending.append((element, _VISIT, permission))
     pending.append((element, _IN_PLUS, permission))
     pending.append((node.left, _VISIT, permission))
+
+
+def _visit_is(
+    node: Is, permission: int, tripped: bool, ctx: _Context, pending: _Pending
+) -> tuple[BindError | None, bool] | None:
+    """The `IS` nodes the walk treats on their own, or `None` for the
+    ones that are ordinary (rule 6). Rule 4: `IS NULL` walks its
+    operand whatever is recorded, an ABORT in it stopping there. Rule 5:
+    a bare column on the right is resolved first. A truth test whose
+    right side is the keyword already (a bare `true` inside a one-element
+    `IN`, converted by `_leading_keywords`, #187) does not trip, like
+    the keyword reached through a name (`_visit_is_column`); over the
+    folded `y IN ()` it is an ordinary node (rule 6)."""
+    if _is_null_test(node):
+        _push_operands(node, _RETURN, permission, children(node), pending)
+        return None, False
+    if isinstance(node.right, ColumnRef) and node.right.table is None:
+        return _visit_is_column(node, node.right, permission, tripped, ctx, pending)
+    if _is_keyword(node.right):
+        _push_operands(node, _REBUILD, permission, children(node), pending)
+        return None, False
+    return None
 
 
 def _visit(
@@ -738,13 +816,10 @@ def _visit(
             return None, True
         _push_operands(node, _RETURN, permission, resolution_children(node), pending)
         return None, False
-    if isinstance(node, Is) and _is_null_test(node):
-        # Rule 4: the operand is walked whatever is recorded, and an
-        # ABORT in it stops here.
-        _push_operands(node, _RETURN, permission, children(node), pending)
-        return None, False
-    if isinstance(node, Is) and isinstance(node.right, ColumnRef) and node.right.table is None:
-        return _visit_is_column(node, node.right, permission, tripped, ctx, pending)
+    if isinstance(node, Is):
+        walked = _visit_is(node, permission, tripped, ctx, pending)
+        if walked is not None:
+            return walked
     if isinstance(node, Star):
         raise _star_backstop(node)
     if isinstance(node, BoundColumnRef):
@@ -763,13 +838,28 @@ def _visit(
     return None, False
 
 
+def _is_keyword(expr: Expr) -> bool:
+    """The keyword `TRUE`/`FALSE` itself, not the `IN ()` fold."""
+    return isinstance(expr, Literal) and expr.keyword
+
+
+def _is_truth_literal(expr: Expr) -> bool:
+    """SQLite's `TK_TRUEFALSE`: a `Literal` that is no ordinal."""
+    return isinstance(expr, Literal) and not expr.ordinal_capable
+
+
 def _rebuild(node: Expr, results: list[Expr]) -> Expr:
     """Take *node*'s bound operands off the end of *results*, in
     `resolution_children` order, and rebuild *node* around them."""
     first = len(results) - len(resolution_children(node))
     bound_operands = results[first:]
     del results[first:]
-    return with_resolution_children(node, bound_operands)
+    rebuilt = with_resolution_children(node, bound_operands)
+    if isinstance(rebuilt, Is) and _is_truth_literal(rebuilt.right):
+        # `x IS TRUE` / `x IS FALSE`, however the right side came to be
+        # the keyword (a name, an alias of it, a folded `y IN ()`).
+        return dataclasses.replace(rebuilt, truth=True)
+    return rebuilt
 
 
 def _unwind_to_enclosing_call(pending: _Pending) -> None:

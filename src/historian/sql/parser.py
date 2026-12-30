@@ -1362,7 +1362,7 @@ class _Parser:
             self._advance()
             name = self._expect(TokenType.IDENTIFIER, "a column name after '.'").text
             return ColumnRef(table=first.text, name=name, position=first.position)
-        return ColumnRef(table=None, name=first.text, position=first.position)
+        return ColumnRef(table=None, name=first.text, position=first.position, quoted=first.quoted)
 
     def _parse_function_call(self, name_token: Token) -> Expr:
         """A call is exactly one of three shapes, matching sqlite3's

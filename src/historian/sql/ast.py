@@ -192,17 +192,25 @@ class Literal(Expr):
     evaluator reads the field and never infers the spelling from
     `value`.
 
-    `ordinal_capable` is False for exactly one thing: the constant the
-    parser makes of `x IN ()` / `x NOT IN ()` (`sql/fold.py`, #185). It
-    is an integer `0` or `1` everywhere a value is read, but SQLite's
+    `ordinal_capable` is False for exactly two things, both SQLite's
+    `TK_TRUEFALSE`: the constant the parser makes of `x IN ()` / `x NOT
+    IN ()` (`sql/fold.py`, #185) and the keyword `TRUE`/`FALSE` the
+    binder makes of a bare name nothing else has (#187). It is an
+    integer `0` or `1` everywhere a value is read, but SQLite's
     `ORDER BY`/`GROUP BY` and `LIMIT` read a `TK_INTEGER` as a position
-    or a literal and that fold is not one; the `AND` fold's `0` is.
+    or a literal and these are not one; the `AND` fold's `0` is. The
+    right side of an `IS` that is such a literal makes `Is.truth`.
+    `keyword` is True for the keyword only, not the `IN ()` fold: the
+    error walk treats an `IS` over the keyword as one that does not trip
+    on a recorded error (spec §3 "Errors", rule 5), over the fold as an
+    ordinary node.
     """
 
     value: Value
     position: Position
     int64_min_spelling: bool = False
     ordinal_capable: bool = True
+    keyword: bool = False
 
 
 @dataclass(frozen=True)
@@ -216,6 +224,9 @@ class ColumnRef(Expr):
     table: str | None
     name: str
     position: Position
+    #: True for a bare name written in double quotes. Such a name is
+    #: never the keyword `TRUE`/`FALSE` (#187); nothing else reads it.
+    quoted: bool = False
 
 
 @dataclass(frozen=True)
@@ -317,12 +328,19 @@ class Not(Expr):
 class Is(Expr):
     """`left IS right` / `left IS NOT right`, including the `IS NULL`
     / `IS NOT NULL` spelling - see the module docstring for why those
-    are not separate node types."""
+    are not separate node types.
+
+    `truth` is set by the binder, never the parser: the right side
+    is `TRUE`/`FALSE` (SQLite's `TK_TRUTH`, #187), a `Literal` with
+    `ordinal_capable` False whose value 1 or 0 says which. Then the
+    node is the truth test, not `IS` against the integer.
+    """
 
     left: Expr
     right: Expr
     negated: bool
     position: Position
+    truth: bool = False
 
 
 @dataclass(frozen=True)

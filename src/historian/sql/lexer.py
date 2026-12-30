@@ -237,13 +237,15 @@ class Token:
     `text` is the token's decoded value - quotes stripped and escapes
     un-escaped for `STRING` and quoted `IDENTIFIER`, the keyword's own
     spelling as written for keywords, the digits as written for numeric
-    literals. There is no separate field recording whether an identifier
-    was quoted; the parser and binder never need to know.
+    literals. `quoted` is True for exactly one thing: an `IDENTIFIER`
+    written in double quotes. Only the binder reads it (through
+    `ColumnRef.quoted`): a quoted `"true"` is never the keyword (#187).
     """
 
     type: TokenType
     text: str
     position: Position
+    quoted: bool = False
 
 
 class LexError(Exception):
@@ -429,7 +431,7 @@ class _Lexer:
                     continue
                 break
             chars.append(char)
-        return Token(TokenType.IDENTIFIER, "".join(chars), start)
+        return Token(TokenType.IDENTIFIER, "".join(chars), start, quoted=True)
 
     # -- numeric literals ------------------------------------------------
 

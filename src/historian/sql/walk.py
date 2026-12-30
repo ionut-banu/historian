@@ -225,6 +225,33 @@ def with_resolution_children(expr: Expr, new_children: Sequence[Expr]) -> Expr:
     return with_children(expr, new_children)
 
 
+def replace_nodes(root: Expr, replacements: dict[int, Expr]) -> Expr:
+    """*root* with every node whose `id()` is a key of *replacements*
+    replaced by its value (the replacement is not looked into), the
+    rest rebuilt around their new children; *root* itself, the same
+    object, when nothing is replaced. An explicit stack (#107), no
+    recursion."""
+    work: list[tuple[Expr, bool]] = [(root, False)]
+    done: list[Expr] = []
+    while work:
+        node, expanded = work.pop()
+        if id(node) in replacements:
+            done.append(replacements[id(node)])
+            continue
+        kids = children(node)
+        if not expanded and len(kids) > 0:
+            work.append((node, True))
+            for kid in reversed(kids):
+                work.append((kid, False))
+            continue
+        first = len(done) - len(kids)
+        new_kids = done[first:]
+        del done[first:]
+        changed = any(new is not old for new, old in zip(new_kids, kids))
+        done.append(with_children(node, new_kids) if changed else node)
+    return done[0]
+
+
 def expr_shape_equal(a: Expr, b: Expr) -> bool:
     """Structural equality between two expressions, ignoring `position`
     - two occurrences of the same expression written at different
@@ -264,9 +291,10 @@ def _same_node_fields(a: Expr, b: Expr) -> bool:
             and a.value == b.value
             and a.int64_min_spelling == b.int64_min_spelling
             and a.ordinal_capable == b.ordinal_capable
+            and a.keyword == b.keyword
         )
     if isinstance(a, ColumnRef):
-        return a.table == b.table and a.name == b.name
+        return a.table == b.table and a.name == b.name and a.quoted == b.quoted
     if isinstance(a, BoundColumnRef):
         return a.offset == b.offset and a.name == b.name
     if isinstance(a, FixedColumnRef):
@@ -291,7 +319,9 @@ def _same_node_fields(a: Expr, b: Expr) -> bool:
         return a.op == b.op
     if isinstance(a, (Not, And, Or)):
         return True
-    if isinstance(a, (Is, Like, In, Between)):
+    if isinstance(a, Is):
+        return a.negated == b.negated and a.truth == b.truth
+    if isinstance(a, (Like, In, Between)):
         return a.negated == b.negated
     raise AssertionError(f"sql/walk.py: unhandled expression node type {type(a).__name__}")
 

@@ -199,10 +199,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from historian.atof import text_to_real
+from historian.ascii import ascii_fold
 from historian.sql.ast import (
     And,
     Between,
     BinaryOp,
+    ClockKeyword,
     ColumnRef,
     Expr,
     FunctionCall,
@@ -304,6 +306,15 @@ class ParseError(Exception):
     def __init__(self, message: str, position: Position) -> None:
         super().__init__(message)
         self.position = position
+
+
+#: SQLite's keywords that read the clock (#203), ASCII-folded.
+_CLOCK_KEYWORDS = ("current_date", "current_time", "current_timestamp")
+
+
+def _is_clock_keyword(token: Token) -> bool:
+    """An unquoted identifier token spelling one of the clock keywords."""
+    return token.type is TokenType.IDENTIFIER and not token.quoted and ascii_fold(token.text) in _CLOCK_KEYWORDS
 
 
 def _unsupported_grammar_message(feature: str) -> str:
@@ -487,7 +498,7 @@ def _node_height(node: Expr, children: list[_Height]) -> _Height:
         return _Height(2 if node.table is not None else 1, False, False, False)
     if isinstance(node, Star):
         return _Height(0, False, False, False)
-    if isinstance(node, FunctionCall):
+    if isinstance(node, (FunctionCall, ClockKeyword)):
         return _Height(1 + max((child.height for child in children), default=0), False, False, is_call(node))
     if isinstance(node, (UnaryOp, Not)):
         (operand,) = children
@@ -842,6 +853,7 @@ class _Parser:
             return Star(table=None, position=token.position)
         if (
             self._check(TokenType.IDENTIFIER)
+            and not _is_clock_keyword(self._peek())
             and self._peek(1).type is TokenType.DOT
             and self._peek(2).type is TokenType.STAR
         ):
@@ -1356,6 +1368,12 @@ class _Parser:
         `ParseError` pointing at the `*` token - exactly where sqlite3
         points (issue #31)."""
         first = self._advance()
+        if _is_clock_keyword(first):
+            # #203: SQLite's keyword, no name and no call. `(` or `.`
+            # straight after it is SQLite's own syntax error.
+            if self._check(TokenType.LPAREN) or self._check(TokenType.DOT):
+                raise ParseError(f'near "{self._peek().text}": syntax error', self._peek().position)
+            return ClockKeyword(name=first.text, position=first.position)
         if self._check(TokenType.LPAREN):
             return self._parse_function_call(first)
         if self._check(TokenType.DOT):

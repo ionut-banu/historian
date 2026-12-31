@@ -3369,3 +3369,58 @@ def test_the_keyword_is_not_an_order_by_ordinal():
     stmt = _bind("SELECT path, line_no FROM blame ORDER BY true DESC")
     (key,) = stmt.order_by
     assert key.expr == Literal(1, key.expr.position, ordinal_capable=False, keyword=True)
+
+
+# --- `current_date`, `current_time`, `current_timestamp` (#203) ------------------
+
+
+def _clock_catalog() -> dict[str, Schema]:
+    """A stub table with real columns named like the keywords."""
+    return {
+        "t": Schema(
+            columns=(
+                Column("current_date", ColumnType.TEXT),
+                Column("current_time", ColumnType.TEXT),
+                Column("n", ColumnType.INTEGER),
+            )
+        )
+    }
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT current_date FROM t",
+        "SELECT n FROM t WHERE current_time",
+        "SELECT n FROM t ORDER BY current_date",
+        "SELECT n AS current_timestamp FROM t ORDER BY current_timestamp",
+        "SELECT n FROM t GROUP BY current_date",
+    ],
+)
+def test_a_real_column_or_alias_never_shadows_the_clock_keyword(sql):
+    with pytest.raises(BindError) as raised:
+        bind(parse(tokenize(sql)), _clock_catalog())
+    assert "reads the clock" in str(raised.value)
+
+
+def test_a_quoted_name_resolves_to_the_real_column_beside_the_keyword():
+    bound = bind(parse(tokenize('SELECT "current_date", n FROM t')), _clock_catalog())
+    assert [item.output_name for item in bound.select_list] == ["current_date", "n"]
+
+
+def test_the_clock_keyword_never_stops_the_error_walk():
+    for sql, expected in (
+        ("SELECT current_date + ghost FROM blame", "no such column: ghost"),
+        ("SELECT current_date, ghost FROM blame", "no such column: ghost"),
+        ("SELECT nofn(1) + current_date FROM blame", "no such function: nofn"),
+    ):
+        with pytest.raises(BindError) as raised:
+            _bind(sql)
+        assert str(raised.value) == expected
+
+
+def test_the_clock_keyword_is_no_bare_column_for_the_group_by_rules():
+    for sql in ("SELECT current_date, count(*) FROM blame", "SELECT current_date FROM blame GROUP BY line_no"):
+        with pytest.raises(BindError) as raised:
+            _bind(sql)
+        assert "reads the clock" in str(raised.value)

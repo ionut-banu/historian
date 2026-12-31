@@ -24,6 +24,7 @@ from historian.sql.ast import (
     And,
     Between,
     BinaryOp,
+    ClockKeyword,
     ColumnRef,
     Expr,
     FunctionCall,
@@ -122,6 +123,7 @@ _SAMPLES: dict[tuple[type, str], tuple[object, object]] = {
     (walk.FixedColumnRef, "name"): ("path", "line_no"),
     (walk.FixedColumnRef, "value"): (5, "5"),
     (Star, "table"): (None, "blame"),
+    (ClockKeyword, "name"): ("current_date", "current_time"),
     (FunctionCall, "name"): ("count", "sum"),
     (FunctionCall, "distinct"): (False, True),
     (UnaryOp, "op"): (UnaryOperator.POS, UnaryOperator.NEG),
@@ -203,6 +205,7 @@ def test_every_node_type_is_found():
         "Between",
         "BinaryOp",
         "BoundColumnRef",
+        "ClockKeyword",
         "ColumnRef",
         "FixedColumnRef",
         "FunctionCall",
@@ -953,6 +956,7 @@ _CAN_RAISE_CLASSIFICATION = {
     "Between": "no",
     "BinaryOp": "no",
     "BoundColumnRef": "no",
+    "ClockKeyword": "yes",
     "ColumnRef": "no",
     "FixedColumnRef": "no",
     "FunctionCall": "yes",
@@ -1077,3 +1081,27 @@ def test_a_fixed_column_ref_with_a_carried_constant_has_it_as_its_only_child():
     assert not walk.expr_shape_equal(carried, walk.with_children(carried, [other]))
     assert not walk.expr_shape_equal(carried, literal)
     assert walk.is_constant_term(BinaryOp(op=Operator.EQ, left=carried, right=Literal(value=5, position=_POS), position=_POS))
+
+
+# --- The clock keywords (#203) ---------------------------------------------------
+
+
+def test_clock_keyword_is_a_leaf_with_a_case_insensitive_shape():
+    upper = ClockKeyword(name="CURRENT_DATE", position=_POS)
+    lower = ClockKeyword(name="current_date", position=_OTHER_POS)
+    other = ClockKeyword(name="current_time", position=_POS)
+    assert children(upper) == ()
+    assert with_children(upper, []) is upper
+    assert expr_shape_equal(upper, lower)
+    assert not expr_shape_equal(upper, other)
+    assert not expr_shape_equal(upper, ColumnRef(table=None, name="current_date", position=_POS))
+    assert not expr_shape_equal(upper, FunctionCall(name="current_date", args=(), position=_POS))
+
+
+def test_clock_keyword_is_neither_constant_nor_an_aggregate():
+    node = ClockKeyword(name="current_date", position=_POS)
+    assert walk.is_constant(node) is False
+    assert walk.is_constant_term(node) is False
+    assert contains_aggregate(node) is False
+    assert can_raise(node) is True
+    assert is_aggregate_query([], [node]) is False

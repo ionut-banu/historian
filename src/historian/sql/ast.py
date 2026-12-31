@@ -230,6 +230,19 @@ class ColumnRef(Expr):
 
 
 @dataclass(frozen=True)
+class ClockKeyword(Expr):
+    """`current_date`, `current_time` or `current_timestamp`, unquoted
+    and unqualified (#203): SQLite's keywords that read the clock, not
+    names. `name` is the spelling the query used. Deliberately not a
+    `ColumnRef` and not a `FunctionCall`: no column, alias, ordinal or
+    function lookup may ever see one. The binder rejects every
+    statement that holds one, after the errors SQLite raises."""
+
+    name: str
+    position: Position
+
+
+@dataclass(frozen=True)
 class Star(Expr):
     """`*` or `table.*` in a select list, or as a bare argument to a
     function call (`count(*)`). Deliberately not a `ColumnRef`: `*`

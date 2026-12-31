@@ -686,13 +686,16 @@ def _is_star_call(call: FunctionCall) -> bool:
 # is also the frame marker an ABORT unwinds to. `_IS_RIGHT` is rule 5's
 # right-hand column, already resolved, met again after the left operand.
 # `_IN_PLUS` is rule 7's `+`, between a one-element `IN`'s left operand
-# and its element.
+# and its element. `_IS_NOTE` is the right-hand alias of an `IS` met
+# after the left operand, where `_AGG_ALLOWED` records it in
+# `_Context.alias_misuse` (#206: SQLite reports the last one written).
 
 _VISIT = 0
 _REBUILD = 1
 _RETURN = 2
 _IS_RIGHT = 3
 _IN_PLUS = 4
+_IS_NOTE = 5
 
 #: The walk's explicit stack of `(node, step, permission)` entries.
 _Pending = list[tuple[Expr, int, int]]
@@ -759,7 +762,11 @@ def _visit_is_column(
     else, then the node trips like any other, then the left operand is
     walked and the resolved right is met again (`_IS_RIGHT`), where it
     trips too, as SQLite's already-resolved column does."""
-    bound, error = _bind_column(right, ctx, permission)
+    deferred = permission == _AGG_ALLOWED and ctx.alias_misuse is not None
+    # The same context without the misuse list: the alias is recorded
+    # at `_IS_NOTE`, after the left operand, not here.
+    quiet = dataclasses.replace(ctx, alias_misuse=None) if deferred else ctx
+    bound, error = _bind_column(right, quiet, permission)
     if error is not None:
         return error, True
     assert bound is not None
@@ -767,6 +774,8 @@ def _visit_is_column(
         return None, True
     pending.append((node, _REBUILD, permission))
     pending.append((bound, _IS_RIGHT, permission))
+    if deferred and contains_aggregate(bound):
+        pending.append((right, _IS_NOTE, permission))
     pending.append((node.left, _VISIT, permission))
     return None, False
 
@@ -947,6 +956,9 @@ def _bind_exprs(roots: tuple[Expr, ...], ctx: _Context) -> tuple[Expr, ...]:
                 results.append(node)
         elif step == _IN_PLUS:
             abort = recorded is not None and is_constant(node)
+        elif step == _IS_NOTE:
+            assert isinstance(node, ColumnRef) and ctx.alias_misuse is not None
+            ctx.alias_misuse.append(_alias_misuse(node))
         else:
             error, abort = _visit(node, permission, recorded is not None, ctx, pending, results)
             if error is not None:

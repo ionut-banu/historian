@@ -163,6 +163,47 @@ NAMING_TAILS = [
     "max(d, c)",
     "c || d",
     "d || c",
+    # Issue #206: `IS` / `IS NOT` with a bare column on the right.
+    "c IS d",
+    "d IS c",
+    "c IS NOT d",
+    "d IS NOT c",
+    "(c) IS d",
+    "c IS (d)",
+    "(c IS d)",
+    "+c IS d",
+    "d + 1 IS c",
+    "c IS NOT NULL IS d",
+    "c IS +d",
+    "c IS d + 1",
+    "c IS d IS c",
+    "c IS path",
+    "path IS c",
+    "c IS 1",
+    "1 IS c",
+    "c IS NULL",
+    "c IS NOT NULL",
+    "c IS TRUE",
+    "c IS NOT TRUE",
+    "c IS FALSE",
+    "c IS NOT FALSE",
+    "c IS true",
+    "c = d",
+    "c <> d",
+    "c < d",
+    "c AND d",
+    "c OR d",
+    "c + d",
+    # Longer clauses: the last misuse in clause order.
+    "+c, +d",
+    "+d, +c",
+    "c IS d, c IS d",
+    "c IS d, d IS c",
+    "c IS d, path",
+    "path, c IS d",
+    "path, d IS c",
+    "+d, c IS d",
+    "c IS d, +d",
 ]
 
 
@@ -229,3 +270,36 @@ def test_real_column_of_the_alias_name_wins_in_group_by(empty_conn):
     (`tests/test_binder.py`) checks that historian binds it."""
     query = "SELECT sum(line_no) AS line_no FROM blame GROUP BY +line_no"
     assert _oracle_error(empty_conn, query) == ""
+
+
+# --- Issue #206: precedence around an IS term is unchanged -------------------
+
+IS_PRECEDENCE_TAILS = [
+    "c IS ghost",
+    "ghost IS c",
+    "c IS d, ghost",
+    "c IS d, 99",
+    "c IS d, c",
+    "c IS d, 1",
+]
+
+
+@pytest.mark.parametrize("tail", IS_PRECEDENCE_TAILS)
+def test_is_term_precedence(tiny_repo, empty_conn, tail):
+    problem = _compare(empty_conn, tiny_repo, _HEAD + "GROUP BY " + tail)
+    assert problem is None, problem
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "SELECT count(*) AS c, sum(line_no) AS d FROM blame HAVING sum(c) IS sum(d)",
+        "SELECT count(*) AS c, sum(line_no) AS d FROM blame HAVING sum(d) IS sum(c)",
+    ],
+)
+def test_having_names_the_aliased_aggregate_inside_the_call(tiny_repo, empty_conn, query):
+    expected = _oracle_error(empty_conn, query)
+    with pytest.raises(BindError) as caught:
+        run_historian(query, tiny_repo)
+    assert str(caught.value).startswith("misuse of aliased aggregate ")
+    assert _kind(expected) == "misuse"

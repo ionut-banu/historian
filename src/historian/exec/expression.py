@@ -1633,29 +1633,34 @@ def _coerce_arithmetic_text(text: str) -> int | float:
 
 
 def _is_negative_zero_text(value: Value) -> bool:
-    """Whether `value` is TEXT whose leading number is an
-    integer-looking zero with a minus sign - `'-0'`, `'-00'`,
-    `' -0 '`, `'-0abc'` (issue #175). Such an operand is the INTEGER
-    `0` (`arithmetic_operand` is unchanged) but SQLite reads it as the
-    REAL `-0.0` when its arithmetic partner is REAL. Text with a `.` or
-    an exponent (`'-0.0'`, `'-0e0'`) is already the float `-0.0` from
-    the scan and is not this case; `'-abc'` has no number at all."""
+    """Whether `value` is TEXT that SQLite reads as the REAL `-0.0`
+    against a REAL arithmetic partner: its first character after
+    `_NUMERIC_WHITESPACE` is `-` and its number is either an
+    integer-looking zero (`'-0'`, `'-00'`, `' -0 '`, `'-0abc'`, issue
+    #175) or absent (`'-'`, `'-abc'`, `'--0'`, `'- 5'`, issue #198).
+    Such an operand is the INTEGER `0` (`arithmetic_operand` is
+    unchanged), and `-0.0` only when the partner is REAL. Text with a
+    `.` or an exponent (`'-0.0'`, `'-0e0'`) is already the float `-0.0`
+    from the scan and is not this case; text with a non-zero number
+    after the minus (`'-5'`, `'-.5'`) is that number; `'+'` and
+    non-whitespace characters before the minus give no sign."""
     if not isinstance(value, str):
         return False
     scanned = _scan_number(value, 0)
-    if scanned is None or not isinstance(scanned[0], int) or scanned[0] != 0:
+    if scanned is not None and (not isinstance(scanned[0], int) or scanned[0] != 0):
         return False
     i = 0
     while i < len(value) and value[i] in _NUMERIC_WHITESPACE:
         i += 1
-    return value[i] == "-"
+    return i < len(value) and value[i] == "-"
 
 
 def _arithmetic_operands(left: Value, right: Value) -> tuple[int | float, int | float]:
-    """Both operands of `+ - * /` as numbers. A signed-zero integer
-    text (`_is_negative_zero_text`) becomes `-0.0` when the other
-    operand's number is a float - a REAL value or text that scans to
-    REAL - and stays the `int` `0` otherwise (issue #175)."""
+    """Both operands of `+ - * /` as numbers. A signed-zero text
+    (`_is_negative_zero_text`: an integer-looking zero, or a minus with
+    no number) becomes `-0.0` when the other operand's number is a
+    float - a REAL value or text that scans to REAL - and stays the
+    `int` `0` otherwise (issues #175, #198)."""
     left_num = arithmetic_operand(left)
     right_num = arithmetic_operand(right)
     if isinstance(right_num, float) and _is_negative_zero_text(left):
@@ -1872,8 +1877,8 @@ def _arithmetic(op: Operator, left: Value, right: Value) -> Value:
     §3's own NaN note; `_docs/decisions.md`, 2026-08-31).
 
     Operands come from `_arithmetic_operands`, which turns a
-    signed-zero integer text (`'-0'`) into `-0.0` against a REAL
-    partner (issue #175).
+    signed-zero text (`'-0'`, `'-'`) into `-0.0` against a REAL
+    partner (issues #175, #198).
 
     `%` (issue #75) is its own branch, not a variant of `DIV`'s, and
     runs before `arithmetic_operand` is called: `_modulo_operand` reads

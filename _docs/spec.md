@@ -585,25 +585,50 @@ arithmetic, `||` and a TEXT column's affinity, where the `REAL` gives
 
 See `_docs/decisions.md`, 2026-12-28, issue #181.
 
-A TEXT operand whose number is an integer-looking signed zero keeps
-that sign when its arithmetic partner is `REAL`. SQLite converts such
-text to both an integer `0` and a real `-0.0`; `+ - * /` use the
-integer when both operands are integers and the real otherwise, so
-`'-0'` is `-0.0` against a `REAL` partner and the `INTEGER` `0`
-against an integer one. "Integer-looking" is `_scan_number`'s plain
-digit run, so `'-00'`, `' -0 '` and a prefix such as `'-0abc'` count,
-and `'+0'` and `'0'` (no minus) do not. The partner is `REAL` when it
-is a `REAL` value, a computed `REAL`, or TEXT that scans to `REAL`
-(`'1.0'`, `'-0.0'`). `%`, unary minus and `sum` read the integer.
+A TEXT operand that SQLite reads as a zero with a minus sign keeps
+that sign when its arithmetic partner is `REAL`. There are two such
+shapes. One is an integer-looking signed zero: SQLite converts such
+text to both an integer `0` and a real `-0.0`. The other is a minus
+with no number after it: the first non-whitespace character is `-`
+and no digit follows in the mantissa, so there is no numeric prefix
+at all, and SQLite's text-to-REAL conversion still applies the sign
+to its zero. `+ - * /` use the integer when both operands are
+integers and the real otherwise, so each is `-0.0` against a `REAL`
+partner and the `INTEGER` `0` against an integer one. "Integer-
+looking" is `_scan_number`'s plain digit run, so `'-00'`, `' -0 '` and
+a prefix such as `'-0abc'` count, and `'+0'` and `'0'` (no minus) do
+not. "A minus with no number" is any text whose first character after
+SQLite's whitespace (space and `\t \n \v \f \r` only) is `-` and
+that `_scan_number` reads as no number: `'-'`, `'-abc'`, `'- 0'`,
+`'--0'`, `'-.'`, `'-e5'`, `'-+0'`, `'- 5'`, `'-\n'`, `'-'` followed
+by any non-digit character, however many whitespace characters come
+before the minus. It is not a case when the sign is `+` (`'+'`,
+`'+-0'`), when the first non-whitespace character is anything else
+(`'a-'`, a no-break space or `\x1c` before the minus, which SQLite
+does not skip), when there is no sign (`''`, `'abc'`), or when a
+number does follow (`'-.5'`, `'-5'`, `'-5x'`, which are the
+numbers they read). The partner is `REAL` when it is a `REAL` value,
+a computed `REAL`, or TEXT that scans to `REAL` (`'1.0'`,
+`'-0.0'`). `%`, unary minus, comparison and `sum` read the integer,
+and `sum`, `avg` and `||` never show the sign; it is visible only
+through a zero result that is itself `REAL` (and so through
+whatever reads a result's sign, such as `+`, `min`, `max` and a
+result column).
 
 ```
 '-0' * 1.0   '-0' / 2.0   '-0' - 0.0   '-0' + '-0.0'   -0.0   REAL
 '-0' * -1.0  '-0' * '-0.0'  '-0' * 1.0 * -1.0          0.0    REAL
 '-0' + 0.0   '-0' % 1.5   '+0' * 1.0                    0.0    REAL
 '-0' * 1     '-0' + 0     -'-0'   sum('-0')            0      INTEGER
+'-' * 1.0    '-abc' / 2.0  '--0' - 0.0  '- 5' * '1.0'   -0.0   REAL
+'--0' * -1.0  '-' * '-1.0'  '-' * 1.0 * -1.0            0.0    REAL
+'-' + 0.0    '-' % 1.5     '+-0' * 1.0   'a-' * 1.0     0.0    REAL
+'-' * 1      '-' + 0       -'-'          '-' * '-'      0      INTEGER
+sum('-')                                                0.0    REAL
 ```
 
-See `_docs/decisions.md`, 2026-12-26, issue #175.
+See `_docs/decisions.md`, 2026-12-26, issue #175, and 2026-12-30,
+issue #198.
 
 Aggregate edge cases, which differential tests will find immediately:
 

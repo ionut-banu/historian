@@ -203,5 +203,230 @@ def test_text_column_matches_literal_forms(tmp_path, expr):
         assert [c for (_i, c) in sqlite_rows] == [0, 0, 0, 0, 0, 5]
 
 
+# --- Text with a minus and no number (issue #198) ----------------------------
+#
+# Same rule as above: the REAL reading of text whose first character
+# after SQLite's whitespace is `-` is `-0.0` whenever its number is zero
+# or absent. `'-'`, `'-abc'`, `'--0'`, `'- 5'` have no number at all.
+# The first group is wrong today (sign), the second is the rule's edge
+# and is green before and after the fix.
+
+#: `(expression, SQLite's value)`, wrong today.
+MINUS_NO_NUMBER_FAIL_TODAY = [
+    ("'-' * 1.0", NEG0),
+    ("'-abc' * 1.0", NEG0),
+    ("'- 0' * 1.0", NEG0),
+    ("'--0' * 1.0", NEG0),
+    ("'-.' * 1.0", NEG0),
+    ("'-e5' * 1.0", NEG0),
+    ("'-+0' * 1.0", NEG0),
+    ("'-x' * 1.0", NEG0),
+    ("'- 5' * 1.0", NEG0),
+    ("'-e' * 1.0", NEG0),
+    ("'-.e5' * 1.0", NEG0),
+    ("'-.x' * 1.0", NEG0),
+    ("'-,' * 1.0", NEG0),
+    ("'- -1' * 1.0", NEG0),
+    ("'--0' - 0.0", NEG0),
+    ("'--0' + '-0.0'", NEG0),
+    ("1.0 * '-'", NEG0),
+    ("'-' - 0.0", NEG0),
+    ("'-' / 2.0", NEG0),
+    ("'-' * 0.0", NEG0),
+    ("'-' * 5.0", NEG0),
+    ("'-' * '1.0'", NEG0),
+    ("'-' + '-0.0'", NEG0),
+    ("'-' * 1.0 * 1", NEG0),
+    ("' -' * 1.0", NEG0),
+    ("'\t-' * 1.0", NEG0),
+    ("'\n-' * 1.0", NEG0),
+    ("'\v-' * 1.0", NEG0),
+    ("'\f-' * 1.0", NEG0),
+    ("'\r-' * 1.0", NEG0),
+    ("'  \t\n-' * 1.0", NEG0),
+    ("' -abc' * 1.0", NEG0),
+    ("'-\n' * 1.0", NEG0),
+    ("'-\uff11' * 1.0", NEG0),
+    ("'-\u0661' * 1.0", NEG0),
+    ("'--0' * -1.0", POS0),
+    ("'-' * '-1.0'", POS0),
+    ("'-' * 1.0 * -1.0", POS0),
+    ("'-' * 1.0 / -1", POS0),
+    # What reads the zero once the operand is right.
+    ("+('-' * 1.0)", NEG0),
+    ("('-' * 1.0) + ('-' * 1.0)", NEG0),
+    ("'-' * 1.", NEG0),
+    ("'-' * .5", NEG0),
+    ("min('-' * 1.0)", NEG0),
+    ("max('-' * 1.0)", NEG0),
+]
+#: Wrong sign never reached: an integer partner, `%`, unary minus, a
+#: `+`, no sign, a number after the minus, and what does not see a sign.
+MINUS_NO_NUMBER_STAY_GREEN = [
+    ("'-' * 1", 0),
+    ("'-' + 0", 0),
+    ("'-' * '-'", 0),
+    ("-'-'", 0),
+    ("sum('-')", POS0),
+    ("'-' % 1.5", POS0),
+    ("1.5 % '-'", None),
+    ("'-' + 0.0", POS0),
+    ("'-' + '1.0'", 1.0),
+    ("0.0 - '-'", POS0),
+    ("1.0 / '-'", None),
+    ("'-' * '-'", 0),
+    ("'-' = 0.0", 0),
+    ("'-' * 1.0 = 0.0", 1),
+    ("('-' * 1.0) || ''", "0.0"),
+    ("'+' * 1.0", POS0),
+    ("'+-0' * 1.0", POS0),
+    ("'+abc' * 1.0", POS0),
+    ("'' * 1.0", POS0),
+    ("' ' * 1.0", POS0),
+    ("'abc' * 1.0", POS0),
+    ("'a-' * 1.0", POS0),
+    ("'-.5' * 1.0", -0.5),
+    ("'-5' * 1.0", -5.0),
+    ("'-5x' * 1.0", -5.0),
+    ("'-1' * 1.0", -1.0),
+    ("'-0.0' * 1.0", NEG0),
+    ("'-0' * 1.0", NEG0),
+    ("NULL * 1.0", None),
+]
+MINUS_NO_NUMBER = MINUS_NO_NUMBER_FAIL_TODAY + MINUS_NO_NUMBER_STAY_GREEN
+
+
+def _expected_rows(expr: str) -> int:
+    return 1 if expr.startswith(("sum(", "avg(", "min(", "max(")) else 2
+
+
+@pytest.mark.parametrize(("expr", "expected"), MINUS_NO_NUMBER)
+def test_minus_no_number_select_list(conn, tiny_repo, expr, expected):
+    query = f"SELECT {expr} FROM blame WHERE path = 'src/utils.py'"
+    _check(conn, tiny_repo, query, expected, _expected_rows(expr))
+
+
+@pytest.mark.parametrize(
+    ("expr", "expected"), [c for c in MINUS_NO_NUMBER if _expected_rows(c[0]) == 2]
+)
+def test_minus_no_number_where_with_pushable_term(conn, tiny_repo, expr, expected):
+    query = (
+        f"SELECT {expr}, line_no FROM blame "
+        f"WHERE path = 'src/utils.py' AND ({expr}) IS NOT NULL"
+    )
+    sqlite_rows = conn.execute(query).fetchall()
+    for runner in (run_historian, _without_pushdown):
+        _schema, historian_rows = runner(query, tiny_repo)
+        assert_rows_match(sqlite_rows, historian_rows)
+    _schema, pushed = run_historian(query, tiny_repo)
+    _schema, unpushed = _without_pushdown(query, tiny_repo)
+    assert_rows_match(pushed, unpushed)
+
+
+@pytest.mark.parametrize("expr", ["'-' * 1.0", "min('-' * 1.0)", "sum('-' * 1.0)"])
+def test_minus_no_number_zero_rows(conn, tiny_repo, expr):
+    query = f"SELECT {expr} FROM blame WHERE 0"
+    sqlite_rows = conn.execute(query).fetchall()
+    for runner in (run_historian, _without_pushdown):
+        _schema, historian_rows = runner(query, tiny_repo)
+        assert_rows_match(sqlite_rows, historian_rows)
+    assert sqlite_rows == ([] if expr == "'-' * 1.0" else [(None,)])
+
+
+# From a TEXT column, bound. The texts with `\x00`, `\x1c`, `\xa0`, an
+# emoji cannot be SQL literals, so they only appear here.
+
+#: Texts that read `-0.0` against a REAL partner, wrong today.
+NEG_TEXTS = [
+    "-", "-abc", "- 0", "--0", "-.", "-e5", "-+0", "-x", "- 5", "-e", "-.e5", "-.x", "-,",
+    "- -1", "-\n", "-\x00", "-\xa0", "-\U0001f600", "-\uff11", "-\u0661", "-\x1c",
+    " -", "\t-", "\n-", "\v-", "\f-", "\r-", "  \t\n-", " -abc", "-\x00abc",
+]
+#: Texts that read `0.0` or a number: no sign, or a number after it.
+GREEN_TEXTS = [
+    "+", "+-0", "+abc", "", " ", "abc", "a-", "\xa0-", "\u2003-", "\x1c-", "\x1f-", "\x85-",
+    "\x00-", "+0", "5", "-.5", "-5", "-5x", "-1", "-0.0", "-0", "-00", " -0 ", "-0abc",
+]
+#: Wrong today for `NEG_TEXTS`.
+COL_FAIL_EXPRS = [
+    "s * 1.0", "1.0 * s", "s - 0.0", "s / 2.0", "s * 0.0", "s * 5.0", "s * '1.0'",
+    "s + '-0.0'", "s * 1.0 * 1", "s * -1.0", "s * '-1.0'", "s * 1.0 * -1.0",
+    "s * 1.0 / -1", "+(s * 1.0)", "(s * 1.0) + (s * 1.0)", "s * 1.", "s * .5",
+]
+#: Green today and after, for every text.
+COL_GREEN_EXPRS = [
+    "s * 1", "s + 0", "s * s", "-s", "s % 1.5", "1.5 % s", "s + 0.0", "0.0 - s",
+    "1.0 / s", "s = 0.0", "s * 1.0 = 0.0", "(s * 1.0) || ''", "s BETWEEN -1 AND 1",
+    "s IN (0)", "s + '1.0'", "s * 1",
+]
+
+
+def _column_rows(texts: Sequence[str | None]) -> list[Row]:
+    return [(text, index) for index, text in enumerate(texts)]
+
+
+def _column_check(tmp_path, texts, query: str):
+    rows = _column_rows(texts)
+    factory = lambda repo: _TextSource(rows)  # noqa: E731
+    connection = load_unfiltered(factory, tmp_path, T_SCHEMA, "t")
+    try:
+        sqlite_rows = connection.execute(query).fetchall()
+    finally:
+        connection.close()
+    for runner in (run_historian,):
+        _schema, historian_rows = runner(query, tmp_path, tables={"t": factory}, catalog=T_CATALOG)
+        assert_rows_match(sqlite_rows, historian_rows)
+    return sqlite_rows
+
+
+@pytest.mark.parametrize("expr", COL_FAIL_EXPRS)
+def test_minus_no_number_column_fail_today(tmp_path, expr):
+    _column_check(tmp_path, NEG_TEXTS, f"SELECT i, {expr} FROM t")
+
+
+@pytest.mark.parametrize("expr", COL_GREEN_EXPRS)
+@pytest.mark.parametrize("texts", [NEG_TEXTS, GREEN_TEXTS], ids=["neg", "green"])
+def test_minus_no_number_column_stay_green(tmp_path, expr, texts):
+    _column_check(tmp_path, texts, f"SELECT i, {expr} FROM t")
+
+
+@pytest.mark.parametrize("expr", COL_FAIL_EXPRS)
+def test_minus_no_number_column_green_texts_all_operators(tmp_path, expr):
+    _column_check(tmp_path, GREEN_TEXTS + [None], f"SELECT i, {expr} FROM t")
+
+
+def test_minus_no_number_column_pinned_signs(tmp_path):
+    """The oracle's per-row `float.hex()` of `s * 1.0`, pinned in the
+    test so both engines cannot be wrong the same way."""
+    neg = _column_check(tmp_path, NEG_TEXTS, "SELECT s * 1.0 FROM t")
+    assert {c.hex() for (c,) in neg} == {"-0x0.0p+0"}
+    pos = _column_check(tmp_path, ["+", "\xa0-", "\x1c-", "\x00-", "", " ", "a-", None], "SELECT s * 1.0 FROM t")
+    assert [c if c is None else c.hex() for (c,) in pos] == ["0x0.0p+0"] * 7 + [None]
+    mixed = ["-", " -", "-0", "+0", "5", "-.5"]
+    rows = _column_check(tmp_path, mixed, "SELECT s * 1.0 FROM t")
+    assert [c.hex() for (c,) in rows] == [
+        "-0x0.0p+0", "-0x0.0p+0", "-0x0.0p+0", "0x0.0p+0", "0x1.4000000000000p+2", "-0x1.0000000000000p-1",
+    ]
+
+
+@pytest.mark.parametrize("fn", ["min", "max"])
+def test_minus_no_number_column_min_max_fail_today(tmp_path, fn):
+    rows = _column_check(tmp_path, NEG_TEXTS, f"SELECT {fn}(s * 1.0) FROM t")
+    assert [c.hex() for (c,) in rows] == ["-0x0.0p+0"]
+
+
+@pytest.mark.parametrize("fn", ["sum", "avg", "min", "max", "count"])
+@pytest.mark.parametrize("texts", [NEG_TEXTS, GREEN_TEXTS], ids=["neg", "green"])
+def test_minus_no_number_column_aggregates_of_s_stay_green(tmp_path, fn, texts):
+    _column_check(tmp_path, texts, f"SELECT {fn}(s) FROM t")
+
+
+def test_minus_no_number_column_null_and_empty(tmp_path):
+    rows = _column_check(tmp_path, [None, "-"], "SELECT s * 1.0 FROM t")
+    assert rows[0] == (None,) and rows[1][0].hex() == "-0x0.0p+0"
+    assert _column_check(tmp_path, ["-"], "SELECT s * 1.0 FROM t WHERE 0") == []
+    assert _column_check(tmp_path, ["-"], "SELECT sum(s * 1.0) FROM t WHERE 0") == [(None,)]
+
+
 def test_oracle_is_sqlite_3_50_4():
     assert sqlite3.sqlite_version == "3.50.4"

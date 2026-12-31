@@ -1449,7 +1449,11 @@ key it is not recorded in the walk, and it ranks below it. Within a
 `GROUP BY` clause the order is: a name, function or arity error
 (recorded, the last one winning, as above); an out-of-range ordinal;
 an aggregate key; the alias misuse, of which the last one in clause
-order is reported (`GROUP BY +c, +d` reports `d`'s); historian's own
+order is reported (`GROUP BY +c, +d` reports `d`'s), and inside one
+term the last alias reached in the order the term is written (`c + d`
+and `c = d` report `d`'s, and so do `c IS d`, `c IS NOT d` and
+`+c IS d`; `d IS c` and `d + 1 IS c` report `c`'s: an `IS` with a bare
+column on the right is no exception); historian's own
 rejections. The alias misuse is raised at `GROUP BY`'s turn, so it
 comes before the aggregate call in the `WHERE` of an aggregate query
 that is reported after `GROUP BY`. A real column of the alias's name

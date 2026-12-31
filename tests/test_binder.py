@@ -701,10 +701,6 @@ def test_group_by_two_aliases_in_one_term_names_the_last(sql, message, position)
     assert error.position == position
 
 
-# Known wrong, out of scope here: `bind_expr._visit_is_column` walks an
-# IS term's operands in the wrong order, so historian names the first
-# alias. Follow-up: #206.
-@pytest.mark.xfail(strict=True, reason="IS names the first alias, SQLite the last: #206")
 @pytest.mark.parametrize(
     ("sql", "message", "position"),
     [

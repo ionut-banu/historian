@@ -46,6 +46,7 @@ from historian.sql.ast import (
     And,
     Between,
     BinaryOp,
+    ClockKeyword,
     ColumnRef,
     Expr,
     FunctionCall,
@@ -145,7 +146,7 @@ def children(expr: Expr) -> tuple[Expr, ...]:
     slot order what they are. A leaf has none."""
     if isinstance(expr, FixedColumnRef):
         return () if expr.constant is None else (expr.constant,)
-    if isinstance(expr, (Literal, ColumnRef, BoundColumnRef, Star)):
+    if isinstance(expr, (Literal, ColumnRef, BoundColumnRef, Star, ClockKeyword)):
         return ()
     if isinstance(expr, FunctionCall):
         return expr.args
@@ -174,7 +175,7 @@ def with_children(expr: Expr, new_children: Sequence[Expr]) -> Expr:
             return expr
         (constant,) = new_children
         return dataclasses.replace(expr, constant=constant)
-    if isinstance(expr, (Literal, ColumnRef, BoundColumnRef, Star)):
+    if isinstance(expr, (Literal, ColumnRef, BoundColumnRef, Star, ClockKeyword)):
         assert len(new_children) == 0
         return expr
     if isinstance(expr, FunctionCall):
@@ -307,6 +308,8 @@ def _same_node_fields(a: Expr, b: Expr) -> bool:
         )
     if isinstance(a, Star):
         return a.table == b.table
+    if isinstance(a, ClockKeyword):
+        return ascii_fold(a.name) == ascii_fold(b.name)
     if isinstance(a, FunctionCall):
         # Function names are ASCII-case-insensitive in SQLite - `COUNT`
         # in the select list and `count` in `ORDER BY` name the same
@@ -381,7 +384,7 @@ def is_constant(expr: Expr) -> bool:
     pending: list[Expr] = [expr]
     while pending:
         node = pending.pop()
-        if isinstance(node, (ColumnRef, BoundColumnRef, FixedColumnRef, FunctionCall, Star)):
+        if isinstance(node, (ColumnRef, BoundColumnRef, FixedColumnRef, FunctionCall, Star, ClockKeyword)):
             return False
         pending.extend(children(node))
     return True
@@ -401,7 +404,7 @@ def is_constant_term(expr: Expr) -> bool:
     pending: list[Expr] = [expr]
     while pending:
         node = pending.pop()
-        if isinstance(node, (BoundColumnRef, FunctionCall, Star)):
+        if isinstance(node, (BoundColumnRef, FunctionCall, Star, ClockKeyword)):
             return False
         if isinstance(node, ColumnRef):
             raise AssertionError("sql/walk.py: is_constant_term needs a bound tree")
@@ -428,7 +431,7 @@ def can_raise(expr: Expr) -> bool:
     pending: list[Expr] = [expr]
     while pending:
         node = pending.pop()
-        if isinstance(node, FunctionCall):
+        if isinstance(node, (FunctionCall, ClockKeyword)):
             return True
         if isinstance(node, Like) and node.escape is not None:
             escape = node.escape

@@ -81,7 +81,9 @@ query (`tests/differential/test_error_order.py`), the order is:
    Then, still not an error SQLite raises: the first call to a SQLite
    built-in function that historian does not implement, in the order
    above (#183) - a scalar, the scalar `max(x, y)`, an aggregate
-   other than `count`/`sum`/`avg`/`min`/`max`.
+   other than `count`/`sum`/`avg`/`min`/`max`, or one of the keywords
+   `current_date`, `current_time`, `current_timestamp` (#203), read as a
+   call with no arguments and no error of its own.
 10. historian's own rejections of queries SQLite accepts, in this
     order: the bare column with an aggregate or not a `GROUP BY` key
     in the select list, in `HAVING`, in `ORDER BY`; the `SELECT

@@ -27,7 +27,7 @@ no subprocess.
 
 from __future__ import annotations
 
-from historian.sql.ast import And, Expr, FunctionCall, In, Like, Literal, Or
+from historian.sql.ast import And, ClockKeyword, Expr, FunctionCall, In, Like, Literal, Or
 from historian.sql.walk import children, with_children
 
 #: What the fold knows about one finished subtree: the subtree after the
@@ -46,8 +46,9 @@ def and_folds(left_always_false: bool, right_always_false: bool, calls_function:
 
 def is_call(node: Expr) -> bool:
     """Whether *node* itself is a function call to SQLite's parser: a
-    `FunctionCall` (aggregates included) or a `LIKE` (`like()`)."""
-    return isinstance(node, (FunctionCall, Like))
+    `FunctionCall` (aggregates included), a `LIKE` (`like()`) or one of
+    the clock keywords, which SQLite's parser builds as a call (#203)."""
+    return isinstance(node, (FunctionCall, Like, ClockKeyword))
 
 
 def _is_integer_zero(node: Expr) -> bool:

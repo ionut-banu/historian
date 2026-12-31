@@ -176,6 +176,7 @@ from dataclasses import dataclass, field
 from historian.ascii import ascii_fold
 from historian.schema import Schema
 from historian.sql.ast import (
+    ClockKeyword,
     ColumnRef,
     Expr,
     FunctionCall,
@@ -567,6 +568,23 @@ def _unsupported_error(call: FunctionCall) -> BindError:
     )
 
 
+def _collect_clock_keyword(keyword: ClockKeyword, ctx: _Context) -> None:
+    """Keep the first clock keyword the walk meets, if no unsupported
+    call is kept yet (#203). SQLite parses the keyword as a call with
+    no arguments and no error of its own: it never ends the walk, and
+    it is rejected late, with the unsupported calls and in their order."""
+    if not ctx.unsupported:
+        ctx.unsupported.append(
+            BindError(
+                f"{keyword.name} is a SQLite keyword that reads the clock, which historian does not implement\n"
+                "  historian implements a subset of SQL. See\n"
+                "  _docs/spec.md §1.",
+                keyword.position,
+                (),
+            )
+        )
+
+
 def _collect_unsupported(call: FunctionCall, ctx: _Context) -> None:
     """Keep the first unsupported built-in the walk meets in
     `ctx.unsupported`: SQLite accepts the call, so it is no error of the
@@ -809,6 +827,12 @@ def _visit(
         return _visit_column(node, permission, ctx, results)
     if isinstance(node, FunctionCall):
         return _visit_call(node, permission, ctx, pending, results)
+    if isinstance(node, ClockKeyword):
+        # A call with no arguments and no error, whatever is recorded
+        # (#203): never a name, never an abort.
+        _collect_clock_keyword(node, ctx)
+        results.append(node)
+        return None, False
     if isinstance(node, Like):
         # Rule 3: a call over (pattern, left, escape) with no error of
         # its own. `x NOT LIKE y` is a NOT - rule 6 - around the call.

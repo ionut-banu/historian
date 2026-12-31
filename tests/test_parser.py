@@ -2264,3 +2264,71 @@ def test_a_quoted_bare_name_is_a_quoted_column_ref():
     refs = [item.expr for item in stmt.select_list]
     assert [ref.quoted for ref in refs] == [True, False, False]
     assert refs[2].table == "blame"
+
+
+# --- `current_date`, `current_time`, `current_timestamp` (#203) -------------------
+
+
+@pytest.mark.parametrize("written", ["current_date", "CURRENT_TIME", "Current_Timestamp"])
+def test_clock_keyword_parses_to_its_own_node(written):
+    from historian.sql.ast import ClockKeyword
+
+    expr = _select_expr(f"SELECT {written} FROM blame")
+    assert isinstance(expr, ClockKeyword)
+    assert expr.name == written
+    assert not isinstance(expr, (ColumnRef, FunctionCall))
+
+
+def test_clock_keyword_is_a_node_in_every_clause():
+    from historian.sql.ast import ClockKeyword
+
+    stmt = _parse("SELECT 1 FROM blame WHERE current_date GROUP BY current_time ORDER BY current_timestamp")
+    assert isinstance(stmt.where, ClockKeyword)
+    assert isinstance(stmt.group_by[0], ClockKeyword)
+    assert isinstance(stmt.order_by[0].expr, ClockKeyword)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        'SELECT "current_date" FROM blame',
+        'SELECT "CURRENT_TIME" FROM blame',
+        "SELECT blame.current_date FROM blame",
+        "SELECT current_dates FROM blame",
+    ],
+)
+def test_quoted_qualified_and_longer_names_stay_column_refs(sql):
+    assert isinstance(_select_expr(sql), ColumnRef)
+
+
+@pytest.mark.parametrize(
+    ("sql", "near"),
+    [
+        ("SELECT current_date() FROM blame", "("),
+        ("SELECT current_timestamp(1) FROM blame", "("),
+        ("SELECT CURRENT_TIME(*) FROM blame", "("),
+        ("SELECT current_date.x FROM blame", "."),
+        ("SELECT current_date.* FROM blame", "."),
+        ("SELECT 1 FROM blame WHERE current_date()", "("),
+    ],
+)
+def test_clock_keyword_followed_by_paren_or_dot_is_sqlites_syntax_error(sql, near):
+    with pytest.raises(ParseError) as raised:
+        _parse(sql)
+    assert str(raised.value) == f'near "{near}": syntax error'
+
+
+def test_clock_keyword_syntax_error_is_positioned_at_the_offending_token():
+    with pytest.raises(ParseError) as raised:
+        _parse("SELECT current_date() FROM blame")
+    assert raised.value.position.column == len("SELECT current_date") + 1
+
+
+def test_a_qualified_clock_call_is_a_parse_error():
+    with pytest.raises(ParseError):
+        _parse("SELECT blame.current_date() FROM blame")
+
+
+def test_clock_keyword_is_an_alias_name_not_a_keyword_there():
+    stmt = _parse("SELECT 1 AS current_date FROM blame")
+    assert stmt.select_list[0].alias == "current_date"

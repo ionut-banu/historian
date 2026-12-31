@@ -870,7 +870,7 @@ def test_the_unsigned_spelling_and_its_real_twin_differ_in_the_tree():
 
 def test_real_literal_is_a_float():
     expr = _select_expr("SELECT 1.5 FROM blame")
-    assert expr == Literal(value=1.5, position=expr.position)
+    assert expr == Literal(value=1.5, position=expr.position, real_spelling=True)
 
 
 def test_string_literal_is_a_str():
@@ -2332,3 +2332,28 @@ def test_a_qualified_clock_call_is_a_parse_error():
 def test_clock_keyword_is_an_alias_name_not_a_keyword_there():
     stmt = _parse("SELECT 1 AS current_date FROM blame")
     assert stmt.select_list[0].alias == "current_date"
+
+
+@pytest.mark.parametrize("text", ["0.5", "1.", ".5", "00.5", "1.0", "9223372036854775808.0", "99999999999999999999.0"])
+def test_a_real_token_records_its_spelling(text):
+    """Issue #204: `likelihood`'s second-argument check is of the token."""
+    expr = _select_expr(f"SELECT {text} FROM blame")
+    assert isinstance(expr, Literal)
+    assert expr.real_spelling is True
+
+
+@pytest.mark.parametrize("text", ["0", "1", "99999999999999999999", "9223372036854775808", "'0.5'", "NULL"])
+def test_no_other_literal_records_a_real_spelling(text):
+    """An overflowing INTEGER token has a float value and is not a REAL
+    token; strings and `NULL` are not numbers."""
+    expr = _select_expr(f"SELECT {text} FROM blame")
+    assert isinstance(expr, Literal)
+    assert expr.real_spelling is False
+
+
+def test_parentheses_keep_the_real_spelling_and_a_sign_hides_it():
+    expr = _select_expr("SELECT ((0.5)) FROM blame")
+    assert isinstance(expr, Literal) and expr.real_spelling is True
+    signed = _select_expr("SELECT -0.5 FROM blame")
+    assert isinstance(signed, UnaryOp)
+    assert signed.operand.real_spelling is True

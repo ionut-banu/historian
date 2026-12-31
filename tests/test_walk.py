@@ -112,6 +112,7 @@ def _fields(cls: type) -> list[tuple[str, str]]:
 _SAMPLES: dict[tuple[type, str], tuple[object, object]] = {
     (Literal, "value"): (1, 2),
     (Literal, "int64_min_spelling"): (False, True),
+    (Literal, "real_spelling"): (False, True),
     (Literal, "ordinal_capable"): (True, False),
     (Literal, "keyword"): (False, True),
     (ColumnRef, "table"): (None, "blame"),
@@ -357,6 +358,17 @@ def test_literals_differing_only_in_int_versus_real_type_are_not_shape_equal():
     assert expr_shape_equal(integer, real) is False
     assert expr_shape_equal(real, integer) is False
     assert expr_shape_equal(integer, Literal(9223372036854775808.0, _POS, int64_min_spelling=True)) is True
+
+
+def test_literals_differing_only_in_the_real_spelling_are_not_shape_equal():
+    """`99999999999999999999` (an INTEGER token past int64) and
+    `99999999999999999999.0` hold the same float; only the REAL-spelling
+    record tells them apart, and `likelihood`'s check reads it (#204)."""
+    integer = Literal(1e20, _POS)
+    real = Literal(1e20, _POS, real_spelling=True)
+    assert expr_shape_equal(integer, real) is False
+    assert expr_shape_equal(real, integer) is False
+    assert expr_shape_equal(real, Literal(1e20, _OTHER_POS, real_spelling=True)) is True
 
 
 def test_function_names_are_compared_ascii_case_insensitively():

@@ -634,8 +634,27 @@ def _call_error(call: FunctionCall, ctx: _Context, permission: int) -> BindError
         return BindError(f"misuse of window function {call.name}()", call.position, ())
     if kind == AGGREGATE:
         return _aggregate_call_error(call, ctx, permission)
+    if _is_bad_likelihood(call):
+        return BindError(
+            f"second argument to {call.name}() must be a constant between 0.0 and 1.0", call.position, ()
+        )
     _collect_unsupported(call, ctx)
     return None
+
+
+def _is_bad_likelihood(call: FunctionCall) -> bool:
+    """`likelihood(x, p)` whose `p` SQLite rejects at prepare time
+    (issue #204): *p* must be a REAL literal token - not a sign, a
+    string, `NULL`, an expression, nor an INTEGER token whatever its
+    value - and at most 1.0. Parentheses leave no node, so `((0.5))` is
+    the literal. Called only for a scalar with a valid argument count,
+    so two arguments are there; the first is never checked."""
+    if ascii_fold(call.name) != "likelihood":
+        return False
+    second = call.args[1]
+    if not isinstance(second, Literal):
+        return True
+    return not (second.real_spelling and isinstance(second.value, float) and second.value <= 1.0)
 
 
 def _argument_permission(call: FunctionCall, permission: int) -> int:

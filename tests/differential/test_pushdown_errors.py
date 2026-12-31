@@ -238,18 +238,26 @@ def test_a_raiser_beside_a_term_that_cannot_push_still_raises(tiny_repo, tiny_co
     _both(tiny_repo, tiny_conn, empty_conn, query, ERROR, ZERO)
 
 
-# --- HAVING: moved terms are not offered (#141) -----------------------------------
+# --- HAVING: moved terms are offered under the same rule (#194) ---------------
 
 HAVING_CASES = [
     (f"{G} GROUP BY path HAVING {ERR} AND path LIKE 'zzz%'", ERROR),
     (f"{G} WHERE {ERR} GROUP BY path HAVING path LIKE 'zzz%'", ERROR),
     (f"{G} WHERE path LIKE 'src%' GROUP BY path HAVING {ERR} AND path = 'zzz'", ERROR),
     (f"{G} GROUP BY path HAVING path LIKE 'zzz%' AND {ERR}", []),
+    # A raiser outside the term list neither stops the push nor is hidden.
+    (f"SELECT max({ERR}) FROM blame GROUP BY path HAVING path = 'zzz'", []),
+    (f"SELECT max({ERR}) FROM blame GROUP BY path HAVING path = 'src/utils.py'", ERROR),
+    (f"SELECT {ERR}, count(*) FROM blame GROUP BY path HAVING path = 'zzz'", []),
+    (f"SELECT {ERR}, count(*) FROM blame GROUP BY path HAVING path = 'src/utils.py'", ERROR),
+    # A pushed moved term next to a WHERE term.
+    (f"{G} WHERE path LIKE 'src%' GROUP BY path HAVING path = 'src/utils.py'", [(2,)]),
+    (f"{G} WHERE path = 'src/utils.py' GROUP BY path HAVING path = 'feature/thing.py'", []),
 ]
 
 
 @pytest.mark.parametrize("query, expected", HAVING_CASES)
-def test_having_terms_are_still_not_offered(tiny_repo, tiny_conn, query, expected):
+def test_moved_having_terms_obey_the_raise_rule(tiny_repo, tiny_conn, query, expected):
     _check(tiny_conn, tiny_repo, query, expected)
 
 

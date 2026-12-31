@@ -828,11 +828,19 @@ against the oracle (`_docs/decisions.md`, 2026-10-06, #141):
   line + 0` puts `'1'` and `'1.0'` in one group, and `HAVING (line +
   0) || 'x' = '1x'` keeps only the first), and SQLite's answer is the
   per-row one.
-- A moved term is never offered to the scan. Pushdown negotiation (next
-  section) looks only at the query's own `WHERE`, and a moved term is
-  not part of it; the planner does this, not the optimizer, so
-  `--no-pushdown` moves the same terms. Once #172's rule is in, a moved
-  term can be offered under it, after every `WHERE` term (#194).
+- A moved term is offered to the scan, after every term of the query's
+  own `WHERE`, under the raise rule of "Pushdown cannot change which
+  error is raised" (#194): the terms offered are the `WHERE` terms and
+  then the moved terms in `HAVING` order, which is the order SQLite
+  runs them per row, and a moved term is offered only when no term
+  before it - a `WHERE` term or an earlier moved term - can raise. The
+  planner moves the terms and the optimizer offers them, so
+  `--no-pushdown` moves the same terms and offers none. `GROUP BY path
+  HAVING path = 'src/utils.py'` blames one file. A moved term the scan
+  accepts stays in the moved `Filter`, which is never removed. A
+  `HAVING` term that did not move (it holds an aggregate, or a column
+  outside every `GROUP BY` key, or there is no `GROUP BY`) is never
+  offered: it is evaluated over aggregate output.
 
 A moved term with no column reference is a constant: like a constant
 `WHERE` term it is decided once, before any row, after every constant
@@ -1215,11 +1223,13 @@ The optimizer's one job in v1.
    rewritten by constant propagation (see above), the same objects the
    `Filter` keeps: a term in which a column became a constant is
    offered with the constant in it, and a scan that recognises only a
-   column does not accept it. Only the `WHERE` filter directly
-   above the scan is negotiated - never `HAVING`, and never the
-   `Filter` of `HAVING` terms that moved below the aggregate (see
-   above), which sits above it, or directly above the scan when there
-   is no `WHERE`, and is marked not negotiable.
+   column does not accept it. The `Filter`s directly
+   above the scan are negotiated, in the order SQLite runs their terms:
+   the `WHERE` `Filter`, then the `Filter` of `HAVING` terms that moved
+   below the aggregate (see above, #194), which sits directly above the
+   scan when there is no `WHERE`. Their terms are one list and the
+   raise rule below applies to the whole of it. `HAVING` itself, above
+   the `Aggregate`, is never negotiated.
 3. Pass the accepted terms to the scan as scan arguments, recorded on
    the `Scan` operator so the plan shows them.
 4. Leave the `Filter` in place, unchanged, with every term still in it.
@@ -1283,6 +1293,8 @@ that cannot raise, so a raiser is never one it would have accepted: the
 terms it gives up are the ones after it. A term to the right of a
 pushed term is untouched: a row the pushed term drops would have
 stopped SQLite at that term, before any term to its right.
+
+The moved `HAVING` terms (#194) are the end of that list and obey the same flag. `GROUP BY path HAVING path LIKE 'zzz%' AND ERR` returns no rows in SQLite and offers `path LIKE 'zzz%'`. `GROUP BY path HAVING ERR AND path LIKE 'zzz%'`, `WHERE ERR GROUP BY path HAVING path LIKE 'zzz%'` and `WHERE path LIKE 'src%' GROUP BY path HAVING ERR AND path = 'zzz'` raise, and nothing from the moved terms is offered. `WHERE path LIKE 'src%' GROUP BY path HAVING path = 'src/utils.py'` offers both. An expression in the select list, a `GROUP BY` key or an aggregate argument that can raise is not a term of the list: SQLite runs the moved terms before them, so `SELECT max(ERR) FROM blame GROUP BY path HAVING path = 'zzz'` returns no rows in SQLite and with pushdown. A `HAVING` term that does not move is never offered; one without an aggregate over a column that is not a key (`GROUP BY ERR HAVING path = 'zzz'`, which SQLite runs and raises) cannot be written, because historian rejects the bare column at bind time (`column path must appear in the GROUP BY clause`).
 
 What it costs: `WHERE ERR AND path LIKE 'src/%'` blames every
 tracked path, and `--explain` shows `pushed: none`. `WHERE path LIKE

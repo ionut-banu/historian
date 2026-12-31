@@ -1438,7 +1438,7 @@ def test_moved_term_gets_its_own_filter_below_the_aggregate():
     _project, kept, _aggregate, moved, _scan = _chain(tree)
     count_term, err_term = _having_terms(bound)
     assert moved.predicate() is err_term
-    assert moved.negotiable() is False
+    assert moved.negotiable() is True
     slot = kept.predicate()
     assert isinstance(slot, BinaryOp) and slot.op is Op.GT and slot.right is count_term.right
     assert isinstance(slot.left, BoundColumnRef) and slot.left.offset == 2
@@ -1453,7 +1453,7 @@ def test_moved_filter_sits_above_the_where_filter():
     assert where.predicate() is bound.where
     assert where.negotiable() is True
     assert moved.predicate() is _having_terms(bound)[1]
-    assert moved.negotiable() is False
+    assert moved.negotiable() is True
 
 
 def test_where_and_moved_filters_split_their_terms_and_having_is_one_condition():
@@ -2034,7 +2034,7 @@ def test_moved_having_constants_follow_the_where_constants_in_having_order():
     assert _texts(walk.split_conjuncts(moved.predicate())) == ["'a' = 'a'", "path > 'x'", _CONSTERR]
     assert _texts(walk.split_conjuncts(where.predicate())) == ["1 = 1", "line_no > 0", "NULL IS NULL"]
     assert kept.split_terms() is False
-    assert moved.negotiable() is False
+    assert moved.negotiable() is True
 
 
 def test_a_moved_constant_with_no_where_sits_above_the_moved_filter():

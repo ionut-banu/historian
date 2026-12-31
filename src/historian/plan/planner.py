@@ -300,8 +300,9 @@ def _split_order_by(
 # The moved terms are the bound terms as bound, with column offsets
 # into the scan row, joined back into one left-deep `And` in `HAVING`
 # order and put in one `Filter` between the `WHERE` `Filter` (or the
-# `Scan`) and the `Aggregate`. That `Filter` is not negotiable: a
-# moved term is never offered to the scan (#172). The kept terms are
+# `Scan`) and the `Aggregate`. That `Filter` is negotiable, like the
+# `WHERE` one: its terms are offered to the scan after the `WHERE`
+# terms, under the same raise rule (#194). The `HAVING` `Filter` is not. The kept terms are
 # joined the same way and go through `_split_expr` as `HAVING` always
 # did; a moved term has no aggregate call, so no slot changes.
 
@@ -562,7 +563,7 @@ def plan(stmt: BoundSelectStatement, repo: Path, tables: dict[str, ScanFactory])
     `column = constant` term.
 
     Tree shape, per `_docs/spec.md` §3: `Scan -> Filter (WHERE) ->
-    Filter (HAVING terms moved below the aggregate, not negotiable) ->
+    Filter (HAVING terms moved below the aggregate, negotiated after WHERE's) ->
     ConstantGuard -> Aggregate (grouped or whole-table) -> Filter
     (HAVING) -> Sort -> Project -> Distinct -> Limit`. `ConstantGuard`
     exists only when a term of either `Filter` below it has no column
@@ -624,7 +625,7 @@ def plan(stmt: BoundSelectStatement, repo: Path, tables: dict[str, ScanFactory])
         tree = Filter(tree, where)
     moved_having, kept_having = _move_having_terms(stmt)
     if moved_having is not None:
-        tree = Filter(tree, moved_having, negotiable=False)
+        tree = Filter(tree, moved_having)
     constant_terms = _constant_terms(where, moved_having)
     if len(constant_terms) > 0:
         tree = ConstantGuard(tree, constant_terms)
@@ -648,12 +649,12 @@ def plan(stmt: BoundSelectStatement, repo: Path, tables: dict[str, ScanFactory])
     if aggregate_query:
         tree = Aggregate(tree, calls, group_by=stmt.group_by)
         if having is not None:
-            tree = Filter(tree, having, split_terms=False)
+            tree = Filter(tree, having, negotiable=False, split_terms=False)
     elif having is not None:
         # See the docstring above: unreachable via bind(), kept only
         # so a hand-built BoundSelectStatement still gets a sane tree
         # rather than plan() crashing on it.
-        tree = Filter(tree, having, split_terms=False)
+        tree = Filter(tree, having, negotiable=False, split_terms=False)
 
     if order_keys:
         tree = Sort(tree, order_keys)

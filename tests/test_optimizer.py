@@ -34,6 +34,7 @@ from historian.sql.ast import And, BinaryOp, Literal, Not, Operator as Op, Or
 from historian.sql.binder import BoundColumnRef, BoundSelectStatement, bind
 from historian.sql.lexer import Position, tokenize
 from historian.sql.parser import parse
+from historian.sql import walk
 
 _POS = Position(line=1, column=1, offset=0)
 
@@ -242,11 +243,11 @@ def test_split_conjuncts_leaves_a_non_and_expression_whole():
 
 
 def test_having_terms_are_never_offered():
-    """Only the `WHERE` `Filter` directly above the `Scan` is
+    """Only the negotiable `Filter`s directly above the `Scan` are
     negotiated. `HAVING`'s `Filter` sits above `Aggregate` and its
     terms are over aggregate output rows, not scan rows."""
     source = _RecordingGadgetSource()
-    bound = _bind("SELECT b, count(*) FROM gadgets WHERE a = 1 GROUP BY b HAVING b = 2")
+    bound = _bind("SELECT b, count(*) FROM gadgets WHERE a = 1 GROUP BY b HAVING count(*) = 2")
     tree = optimize(plan(bound, Path("/nonexistent"), tables={"gadgets": lambda repo: source}))
     assert source.offered == [bound.where]
     assert list(tree.rows()) == [(2, 2)]
@@ -396,38 +397,74 @@ class _AcceptEverythingSource(_RecordingGadgetSource):
         yield from self._rows
 
 
-def test_a_moved_filter_directly_above_the_scan_is_not_negotiated():
+def test_a_moved_filter_directly_above_the_scan_is_negotiated():
     """No `WHERE`: the `Filter` of the moved `b > 1` is the operator
-    directly above the `Scan`, and a source that accepts everything is
-    still offered nothing - as on `main`, where `b > 1` sat above the
-    `Aggregate`. Oracle: `2`, `5`."""
+    directly above the `Scan`; a source that accepts everything is
+    offered the moved term (#194) and it is pushed. Oracle: `2`, `5`."""
     source = _AcceptEverythingSource()
-    tree = _optimized("SELECT b FROM gadgets GROUP BY b HAVING b > 1", source)
+    bound = _bind("SELECT b FROM gadgets GROUP BY b HAVING b > 1")
+    tree = optimize(plan(bound, Path("/nonexistent"), tables={"gadgets": lambda repo: source}))
     scan = _scan_of(tree)
-    assert isinstance(child_of(child_of(tree)), Filter)
-    assert child_of(child_of(tree)).negotiable() is False
-    assert source.offered == []
-    assert scan.pushed() == ()
+    moved = child_of(child_of(tree))
+    assert isinstance(moved, Filter)
+    assert moved.negotiable() is True
+    assert source.offered == [bound.having]
+    assert list(scan.pushed()) == [bound.having]
+    assert moved.predicate() is bound.having
     assert sorted(tree.rows()) == [(2,), (5,)]
-    assert source.scan_calls == [()]
 
 
-def test_with_a_where_only_the_where_term_is_negotiated():
+def test_with_a_where_the_where_term_is_offered_first_then_the_moved_one():
     """Oracle: `(2, 2)`, `(5, 1)`."""
     source = _AcceptEverythingSource()
     bound = _bind("SELECT b, count(*) FROM gadgets WHERE a = 1 GROUP BY b HAVING b > 1")
     tree = optimize(plan(bound, Path("/nonexistent"), tables={"gadgets": lambda repo: source}))
-    assert source.offered == [bound.where]
-    assert list(_scan_of(tree).pushed()) == [bound.where]
+    assert source.offered == [bound.where, bound.having]
+    assert list(_scan_of(tree).pushed()) == [bound.where, bound.having]
     assert sorted(tree.rows()) == [(2, 2), (5, 1)]
 
 
-def test_a_moved_term_the_scan_would_reject_is_not_offered_either():
+def test_only_the_moved_terms_are_offered_not_the_kept_aggregate_one():
+    source = _AcceptEverythingSource()
+    bound = _bind("SELECT b FROM gadgets GROUP BY b HAVING b > 1 AND count(*) > 0")
+    tree = optimize(plan(bound, Path("/nonexistent"), tables={"gadgets": lambda repo: source}))
+    assert len(source.offered) == 1
+    assert source.offered[0] is walk.split_conjuncts(bound.having)[0]
+    assert len(_scan_of(tree).pushed()) == 1
+    assert sorted(tree.rows()) == [(2,), (5,)]
+
+
+def test_a_moved_term_the_scan_declines_is_offered_once_and_not_pushed():
     source = _RecordingGadgetSource()
-    tree = _optimized("SELECT b FROM gadgets GROUP BY b HAVING b > 1 AND count(*) > 0", source)
-    assert source.offered == []
+    tree = _optimized("SELECT b FROM gadgets GROUP BY b HAVING b > 1", source)
+    assert len(source.offered) == 1
     assert _scan_of(tree).pushed() == ()
     assert sorted(tree.rows()) == [(2,), (5,)]
+
+
+def test_a_having_without_group_by_offers_nothing():
+    source = _AcceptEverythingSource()
+    tree = _optimized("SELECT count(*) FROM gadgets HAVING count(*) > 0", source)
+    assert source.offered == []
+    assert _scan_of(tree).pushed() == ()
+    assert list(tree.rows()) == [(len(_ROWS),)]
+
+
+def test_a_where_raiser_withholds_the_moved_terms():
+    source = _AcceptEverythingSource()
+    bound = _bind(f"SELECT b FROM gadgets WHERE {_ERR} GROUP BY b HAVING b > 1")
+    tree = optimize(plan(bound, Path("/nonexistent"), tables={"gadgets": lambda repo: source}))
+    assert source.offered == []
+    assert _scan_of(tree).pushed() == ()
+
+
+def test_a_moved_raiser_withholds_itself_and_the_moved_terms_after_it_only():
+    source = _AcceptEverythingSource()
+    bound = _bind(f"SELECT b FROM gadgets WHERE a = 1 GROUP BY b HAVING b > 0 AND {_ERR} AND b > 1")
+    tree = optimize(plan(bound, Path("/nonexistent"), tables={"gadgets": lambda repo: source}))
+    moved = walk.split_conjuncts(bound.having)
+    assert source.offered == [bound.where, moved[0]]
+    assert list(_scan_of(tree).pushed()) == [bound.where, moved[0]]
 
 
 # --- Constant propagation in WHERE (#142) -------------------------------------

@@ -320,7 +320,7 @@ def test_a_moved_having_constant_prints_below_the_aggregate():
         "      ConstantGuard (1 = 1 AND 'a' = 'a')",
         "        Filter ('a' = 'a')",
         "          Filter (1 = 1)",
-        "            FakeScan (pushed: 1 = 1 -> 1 of 5 paths)",
+        "            FakeScan (pushed: 1 = 1, 'a' = 'a' -> 2 of 5 paths)",
     ]
 
 

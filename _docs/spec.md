@@ -77,6 +77,9 @@ Expressions: column references, literals (numbers, strings, `NULL`,
 TRUE`/`FALSE`, arithmetic, string concatenation, `CASE`. SQLite's other
 spellings and operators are not v1 until named here; `_docs/decisions.md`,
 2026-12-30, lists the ones found missing.
+`current_date`, `current_time` and `current_timestamp` are read as
+SQLite does and then rejected, because they read the clock (§3,
+"`current_date`, `current_time` and `current_timestamp`").
 
 Aggregates: `count`, `sum`, `avg`, `min`, `max`.
 
@@ -684,6 +687,16 @@ each bare `true`/`false` it walks past into the keyword, even where a
 column or alias has the name, up to the first other column reference
 (`resolution` order, calls included): `a IN (true + b)` is the keyword,
 `a IN (b + true)` and `a IN (true, 1)` the column.
+
+### `current_date`, `current_time` and `current_timestamp` (#203)
+
+SQLite reads these three words, unquoted and in any case, as keywords that yield the clock's date, time or both as TEXT (`'2026-12-31'`, `'10:52:05'`, `'2026-12-31 10:52:05'`). Their value changes with the wall clock, which §3's "Determinism and row order" forbids, and SQLite's tests cannot pin it, so historian does not implement them. What it must do is read them as SQLite does and reject the query late, as it does a built-in function it does not implement (§3, "Errors").
+
+**The keyword is read first.** Unlike `TRUE`/`FALSE`, nothing shadows it: a select-list alias or a real column of that name does not win, in any clause (`SELECT -line_no AS current_date ... ORDER BY current_date` is a constant sort key in SQLite, the keyword, not the alias; `SELECT 0 AS current_date FROM blame WHERE current_date` keeps every row). Only a double-quoted name (`"current_date"`) and a qualified one (`blame.current_date`, no such column) are names. SQLite parses the keyword as a call with no arguments, so the keyword node is an ordinary non-aggregate expression: it does not stop the error walk (`current_date + ghost` is `no such column: ghost`, `nofn(1) + current_date` is `no such function: nofn`), is never a bare column for the `GROUP BY` rules (`SELECT current_date, count(*) FROM blame` is valid), and is never an `ORDER BY`/`GROUP BY` ordinal.
+
+**Syntax.** A `(` directly after the keyword is SQLite's `near "(": syntax error` (`current_date()`, `current_date(1)`, `current_date(*)`), a parse error, not a call; so is a `.` after it (`current_date.x` is `near ".": syntax error`). Both are real parse errors and are raised in parse order, before any binding.
+
+**The rejection.** A statement that has the keyword and no error of SQLite's is rejected with the unsupported-grammar message, naming the keyword with the spelling the query used and saying that it reads the clock, which historian does not do, pointing at §1: `current_date is a SQLite keyword that reads the clock, which historian does not implement`. It is raised in the same place as the unsupported built-in calls above, after every error SQLite raises, first among historian's own rejections, and when a statement has several such calls and keywords the first in the order the clauses are resolved, left to right, is the one reported. `LIMIT current_date` is rejected by this message too: SQLite says `datatype mismatch` (the value is never an integer) and historian does not reproduce it, an accepted difference like `LIMIT abs(2)`. Every query that has the keyword in an expression and no earlier error is therefore a mismatch against SQLite by design, and the differential tests compare the error, never a value.
 
 ### One plan representation, not two
 

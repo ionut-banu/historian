@@ -5,15 +5,15 @@ pushed into scans"). Issue #121.
 `optimize(tree)` takes the tree `plan()` built and performs spec §3's
 "Pushdown negotiation", its four steps and nothing else:
 
-1. Split the `WHERE` predicate - the `Filter` directly above the
-   `Scan`, when it is negotiable - on top-level `AND` into conjunctive
-   terms, left to right (`split_conjuncts`, `sql/walk.py`). `OR` is
-   never split; `NOT (x AND y)` is one term too, since its `And` is not
-   at the top. The `Filter` of `HAVING` terms that moved below the
-   aggregate (#141) is marked not negotiable (`Filter.negotiable()`)
-   and is never split or offered, even when there is no `WHERE` and it
-   sits directly above the `Scan` (#141; offering them under the same
-  rule is #194).
+1. Split the predicate of each negotiable `Filter` directly above the
+   `Scan` - the `WHERE` `Filter`, then the `Filter` of `HAVING` terms
+   that moved below the aggregate (#141, #194) - on top-level `AND`
+   into conjunctive terms, left to right (`split_conjuncts`,
+   `sql/walk.py`): one list, `WHERE` terms first, then the moved terms
+   in `HAVING` order, which is the order SQLite runs them per row.
+   `OR` is never split; `NOT (x AND y)` is one term too, since its
+   `And` is not at the top. The `HAVING` `Filter` above the
+   `Aggregate` is never offered.
 2. Offer each term to the scan, in that order, by calling
    `source.accepts(term)` - unless `source.capabilities()` is empty,
    in which case nothing is offered at all, and unless a term before it
@@ -66,13 +66,13 @@ def optimize(tree: Operator) -> Operator:
     """Negotiate pushdown for *tree*'s one `Scan`; return *tree*.
 
     Walks the operator chain down to its `Scan`. If the operator
-    directly above that `Scan` is a negotiable `Filter` - the `WHERE`
-    filter `plan()` puts there - and the scan declares at least one
-    capability, each of that filter's conjunctive terms is offered to
-    the scan's source in order, and the accepted ones become the
-    `Scan`'s pushed terms. Otherwise (no `WHERE`, a scan that can push
-    nothing, or only the `Filter` of moved `HAVING` terms above the
-    scan) the `Scan` is left pushing nothing.
+    directly above that `Scan` is a run of negotiable `Filter`s - the
+    `WHERE` filter and the moved-`HAVING` filter `plan()` puts there -
+    and the scan declares at least one capability, each of their
+    conjunctive terms is offered to the scan's source in order, and the
+    accepted ones become the `Scan`'s pushed terms. Otherwise (neither
+    filter, or a scan that can push nothing) the `Scan` is left
+    pushing nothing.
 
     The terms offered are the longest prefix with no term that can
     raise (#172): the loop sets one flag at the first non-constant term
@@ -81,38 +81,48 @@ def optimize(tree: Operator) -> Operator:
     raise is never offered, even to a scan that would accept it.
 
     A `Filter` anywhere else is never negotiated: `HAVING`, above
-    `Aggregate`, ranges over aggregate output rows, and the moved
-    `HAVING` terms (#141), above the `WHERE` `Filter` or marked not
-    negotiable when directly above the `Scan`, are not offered
-    (#194 will offer them under the same rule).
+    `Aggregate`, ranges over aggregate output rows.
     """
-    parent: Operator | None = None
+    chain: list[Operator] = []
     node: Operator = tree
     while not isinstance(node, Scan):
         child = child_of(node)
         if child is None:
             raise AssertionError(f"plan/optimizer.py: {type(node).__name__} has no child and is not a Scan")
-        parent = node
+        chain.append(node)
         node = child
     scan = node
 
     # Negotiation always starts from nothing pushed, so running this
     # twice over one tree gives the same result as running it once.
     scan.set_pushed(())
-    if not isinstance(parent, Filter) or not parent.negotiable():
-        return tree
     source = scan.source()
     if not source.capabilities():
         return tree
 
+    # The negotiated `Filter`s are the run of negotiable ones directly
+    # above the `Scan`: the `WHERE` `Filter`, then the `Filter` of the
+    # `HAVING` terms that moved below the aggregate (#141, #194). The
+    # terms are one list, `WHERE` terms first, then the moved terms in
+    # `HAVING` order - the order SQLite runs them per row.
+    filters: list[Filter] = []
+    index = len(chain) - 1
+    while index >= 0:
+        above = chain[index]
+        if not isinstance(above, Filter) or not above.negotiable():
+            break
+        filters.append(above)
+        index -= 1
+
     accepted: list[Predicate] = []
     raiser_seen = False
-    for term in split_conjuncts(parent.predicate()):
-        if not raiser_seen and not is_constant_term(term) and can_raise(term):
-            raiser_seen = True
-        if raiser_seen:
-            continue
-        if source.accepts(term):
-            accepted.append(term)
+    for negotiated in filters:
+        for term in split_conjuncts(negotiated.predicate()):
+            if not raiser_seen and not is_constant_term(term) and can_raise(term):
+                raiser_seen = True
+            if raiser_seen:
+                continue
+            if source.accepts(term):
+                accepted.append(term)
     scan.set_pushed(accepted)
     return tree

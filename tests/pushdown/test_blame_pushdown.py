@@ -607,19 +607,233 @@ def test_estimate_counts_paths_without_blaming(tiny_repo):
 # --- HAVING terms that move below the aggregate (#141) ---------------------
 
 
-def test_a_moved_having_term_is_not_pushed(tiny_repo):
-    """`path = 'src/utils.py'` in `HAVING` moves below the aggregate but
-    is never offered to the scan (#172): every tracked path is blamed,
-    with the same three git invocations (`ls-tree` and two `blame`s) as
-    before #141. Oracle: `2`."""
+def _explain_scan_line(query: str, repo: Path) -> str:
+    from historian.plan.explain import format_plan
+
+    tree = optimize(plan(bind(parse(tokenize(query)), catalog=SCHEMAS), repo, tables={"blame": BlameScan}))
+    lines = [line.strip() for line in format_plan(tree).splitlines() if "BlameScan" in line]
+    assert len(lines) == 1
+    return lines[0]
+
+
+def _raises_both_ways(query: str, repo: Path, *, blamed: list[str], pushed: int, unpushed_blamed: list[str]):
+    """*query* raises the ESCAPE error with pushdown (the scan blamed
+    *blamed* and was handed *pushed* terms) and without it (the scan
+    blamed *unpushed_blamed*; the error stops the scan at the first row
+    that reaches it, so a lazy scan has blamed only the paths before)."""
+    from historian.exec.expression import EvalError
+
+    for push in (True, False):
+        built: list[BlameScan] = []
+
+        def factory(r: Path) -> BlameScan:
+            built.append(BlameScan(r))
+            return built[-1]
+
+        tree = plan(bind(parse(tokenize(query)), catalog=SCHEMAS), repo, tables={"blame": factory})
+        if push:
+            tree = optimize(tree)
+        with pytest.raises(EvalError, match="ESCAPE expression must be a single character"):
+            list(tree.rows())
+        node = tree
+        while not isinstance(node, Scan):
+            node = child_of(node)
+        if push:
+            assert len(node.pushed()) == pushed
+            assert built[0].blamed_paths == blamed
+        else:
+            assert node.pushed() == ()
+            assert built[0].blamed_paths == unpushed_blamed
+
+
+FIRST = ["feature/thing.py"]
+G = "SELECT count(*) FROM blame"
+ERR = "path LIKE 'a' ESCAPE 'ab'"
+
+
+def test_a_moved_having_eq_blames_one_path(tiny_repo):
+    """`HAVING path = 'src/utils.py'` moves below the aggregate (#141)
+    and is offered to the scan (#194): one path, two git invocations.
+    Oracle: `2`."""
+    query = f"{G} GROUP BY path HAVING path = 'src/utils.py'"
+    rows = _check(query, tiny_repo, blamed=["src/utils.py"], invocations=2, pushed=1)
+    assert rows == [(2,)]
+    assert "path = 'src/utils.py'" in _explain_scan_line(query, tiny_repo)
+
+
+def test_a_moved_having_like_blames_the_prefix_only(tiny_repo):
+    query = f"{G} GROUP BY path HAVING path LIKE 'src/%'"
+    rows = _check(query, tiny_repo, blamed=["src/utils.py"], invocations=2, pushed=1)
+    assert rows == [(2,)]
+    assert "LIKE" in _explain_scan_line(query, tiny_repo)
+
+
+def test_a_moved_having_in_blames_both(tiny_repo):
+    query = f"{G} GROUP BY path HAVING path IN ('src/utils.py', 'feature/thing.py')"
+    rows = _check(query, tiny_repo, blamed=['src/utils.py', 'feature/thing.py'], invocations=3, pushed=1)
+    assert sorted(rows) == [(1,), (2,)]
+    assert "IN" in _explain_scan_line(query, tiny_repo)
+
+
+def test_a_where_term_that_cannot_raise_does_not_stop_the_moved_push(tiny_repo):
     rows = _check(
-        "SELECT count(*) FROM blame GROUP BY path HAVING path = 'src/utils.py'",
+        f"{G} WHERE line_no > 0 GROUP BY path HAVING path = 'src/utils.py'",
+        tiny_repo,
+        blamed=["src/utils.py"],
+        invocations=2,
+        pushed=1,
+    )
+    assert rows == [(2,)]
+
+
+def test_where_then_moved_term_are_both_pushed_in_that_order(tiny_repo):
+    query = f"{G} WHERE path LIKE 'src%' GROUP BY path HAVING path = 'src/utils.py'"
+    rows = _check(query, tiny_repo, blamed=["src/utils.py"], invocations=2, pushed=2)
+    assert rows == [(2,)]
+    line = _explain_scan_line(query, tiny_repo)
+    assert line.index("LIKE") < line.index("= 'src/utils.py'")
+
+
+def test_contradicting_where_and_moved_terms_blame_nothing(tiny_repo):
+    rows = _check(
+        f"{G} WHERE path = 'src/utils.py' GROUP BY path HAVING path = 'feature/thing.py'",
+        tiny_repo,
+        blamed=[],
+        invocations=1,
+        pushed=2,
+    )
+    assert rows == []
+
+
+def test_a_moved_raiser_before_a_moved_term_withholds_it(tiny_repo):
+    """Oracle: raises. Nothing from `HAVING` is offered, every path is blamed."""
+    _raises_both_ways(
+        f"{G} GROUP BY path HAVING {ERR} AND path LIKE 'zzz%'", tiny_repo, blamed=FIRST, pushed=0, unpushed_blamed=FIRST
+    )
+
+
+def test_a_where_raiser_withholds_the_moved_terms(tiny_repo):
+    _raises_both_ways(
+        f"{G} WHERE {ERR} GROUP BY path HAVING path LIKE 'zzz%'", tiny_repo, blamed=FIRST, pushed=0, unpushed_blamed=FIRST
+    )
+
+
+def test_a_moved_raiser_keeps_the_where_term_pushed_and_withholds_its_own_after(tiny_repo):
+    _raises_both_ways(
+        f"{G} WHERE path LIKE 'src%' GROUP BY path HAVING {ERR} AND path = 'zzz'",
+        tiny_repo,
+        blamed=["src/utils.py"],
+        pushed=1,
+        unpushed_blamed=TINY_PATHS,
+    )
+
+
+def test_a_moved_term_before_a_raiser_is_pushed_and_the_raiser_never_runs(tiny_repo):
+    """Oracle: no rows."""
+    rows = _check(
+        f"{G} GROUP BY path HAVING path LIKE 'zzz%' AND {ERR}", tiny_repo, blamed=[], invocations=1, pushed=1
+    )
+    assert rows == []
+
+
+def test_a_raiser_in_the_select_list_does_not_stop_the_push(tiny_repo):
+    """`max(ERR)` runs only on rows that passed every moved term."""
+    rows = _check(
+        f"SELECT max({ERR}) FROM blame GROUP BY path HAVING path = 'zzz'",
+        tiny_repo,
+        blamed=[],
+        invocations=1,
+        pushed=1,
+    )
+    assert rows == []
+    _raises_both_ways(
+        f"SELECT max({ERR}) FROM blame GROUP BY path HAVING path = 'src/utils.py'",
+        tiny_repo,
+        blamed=["src/utils.py"],
+        pushed=1,
+        unpushed_blamed=TINY_PATHS,
+    )
+
+
+def test_a_term_outside_every_group_key_cannot_be_written(tiny_repo):
+    """SQLite accepts `GROUP BY ERR HAVING path = 'zzz'` and raises;
+    historian rejects a bare column that is not a key at bind time
+    (its own rule), so no such term reaches the optimizer: every moved
+    term is a key-only one."""
+    from historian.sql.binder import BindError
+
+    with pytest.raises(BindError, match="must appear in the GROUP BY"):
+        bind(parse(tokenize(f"{G} GROUP BY {ERR} HAVING path = 'zzz'")), catalog=SCHEMAS)
+
+
+def test_an_aggregate_term_is_not_offered_but_its_sibling_is(tiny_repo):
+    rows = _check(
+        f"{G} GROUP BY path HAVING path = 'src/utils.py' AND count(*) > 0",
+        tiny_repo,
+        blamed=["src/utils.py"],
+        invocations=2,
+        pushed=1,
+    )
+    assert rows == [(2,)]
+
+
+def test_a_having_without_group_by_offers_nothing(tiny_repo):
+    rows = _check(
+        f"{G} HAVING count(*) > 0 AND max(path) = 'src/utils.py'",
         tiny_repo,
         blamed=TINY_PATHS,
         invocations=3,
         pushed=0,
     )
+    assert rows == [(3,)]
+
+
+def test_a_moved_constant_term_is_not_offered(tiny_repo):
+    rows = _check(f"{G} GROUP BY path HAVING 1 = 1", tiny_repo, blamed=TINY_PATHS, invocations=3, pushed=0)
+    assert sorted(rows) == [(1,), (2,)]
+
+
+@pytest.mark.parametrize("term", ["path > 'a'", "line_no > 0"])
+def test_a_moved_term_the_scan_declines_stays_unpushed(tiny_repo, term):
+    group = "path, line_no" if "line_no" in term else "path"
+    _check(
+        f"SELECT count(*) FROM blame GROUP BY {group} HAVING {term}",
+        tiny_repo,
+        blamed=TINY_PATHS,
+        invocations=3,
+        pushed=0,
+    )
+
+
+def test_a_moved_term_through_an_alias_is_pushed(tiny_repo):
+    rows = _check(
+        "SELECT path AS p, count(*) FROM blame GROUP BY p HAVING p = 'src/utils.py'",
+        tiny_repo,
+        blamed=["src/utils.py"],
+        invocations=2,
+        pushed=1,
+    )
+    assert rows == [("src/utils.py", 2)]
+
+
+@pytest.mark.parametrize("prefix", ["src/", "SRC/"])
+def test_a_moved_like_folds_case_like_the_same_where(casefold_repo, prefix):
+    rows = _check(
+        f"{G} GROUP BY path HAVING path LIKE '{prefix}%'",
+        casefold_repo,
+        blamed=["SRC/b.py", "Src/C.py", "src/a.py"],
+        invocations=4,
+        pushed=1,
+    )
+    assert len(rows) == 3
+
+
+def test_no_pushdown_prints_none_and_returns_the_same_rows(tiny_repo):
+    query = f"{G} GROUP BY path HAVING path = 'src/utils.py'"
+    rows, source = _run_no_pushdown(query, tiny_repo)
     assert rows == [(2,)]
+    assert source.blamed_paths == TINY_PATHS
+    assert source.git_invocations == 3
 
 
 def test_where_is_still_pushed_beside_a_moved_term(tiny_repo):

@@ -297,12 +297,14 @@ class Filter:
 
     def negotiable(self) -> bool:
         """Whether the optimizer may offer this `Filter`'s terms to the
-        scan beneath it. `True` for `WHERE`; `False` for the `Filter`
-        of `HAVING` terms that moved below the aggregate (#141), which
-        can sit directly above the `Scan` when there is no `WHERE` and
-        is never negotiated (#172). An explicit flag, read by
+        scan beneath it. `True` for `WHERE` and for the `Filter` of
+        `HAVING` terms that moved below the aggregate (#141, offered
+        after the `WHERE` terms under the same raise rule, #194);
+        `False` for the `Filter` of `HAVING` terms that stayed, which
+        ranges over aggregate output. An explicit flag, read by
         `plan/optimizer.py`, rather than anything inferred from the
-        tree's shape."""
+        tree's shape beyond "the negotiable `Filter`s directly above
+        the `Scan`"."""
         return self._negotiable
 
     def split_terms(self) -> bool:

@@ -46,6 +46,7 @@ ERROR = "error"
 ERR = "path LIKE 'a' ESCAPE 'ab'"
 AGG_ERR = "max(path) LIKE 'a' ESCAPE 'ab'"
 G = "SELECT count(*) FROM blame GROUP BY path"
+W = "SELECT count(*) FROM blame"
 
 
 def _check(conn, repo, query: str, expected, tables=SCAN_FACTORIES, *, key_positions=None) -> None:
@@ -216,11 +217,35 @@ def test_aggregate_slots_do_not_move(tiny_repo, tiny_conn):
     )
 
 
-def test_a_moved_term_is_never_pushed_into_the_scan(tiny_repo, tiny_conn):
+def test_a_moved_term_beside_a_raiser_still_raises_when_the_scan_could_drop_rows(tiny_repo, tiny_conn):
     """Through the real `BlameScan`, which would accept `path LIKE
-    'zzz%'` from `WHERE`. Pushed, it would blame nothing and `ERR`
-    would never run; moved terms are not offered (#172)."""
+    'zzz%'` from `WHERE`. A moved term after a raiser is withheld
+    (#194), so `ERR` still runs."""
     _check(tiny_conn, tiny_repo, f"{G} HAVING {ERR} AND path LIKE 'zzz%'", ERROR)
+
+
+#: A moved `path` term beside a `WHERE` term, before and after an `ERR`
+#: term: the shapes the scan accepts (#194), rows equal to the oracle.
+PUSHED_HAVING_CASES = [
+    (f"{W} WHERE line_no > 0 GROUP BY path HAVING path = 'src/utils.py'", [(2,)]),
+    (f"{W} WHERE line_no > 0 AND {ERR} GROUP BY path HAVING path = 'zzz'", ERROR),
+    (f"{W} WHERE {ERR} AND line_no > 0 GROUP BY path HAVING path = 'zzz'", ERROR),
+    (f"{W} WHERE line_no > 0 GROUP BY path HAVING path = 'zzz' AND {ERR}", []),
+    (f"{W} WHERE line_no > 0 GROUP BY path HAVING {ERR} AND path = 'zzz'", ERROR),
+    (f"{W} WHERE line_no > 0 GROUP BY path HAVING path IN ('src/utils.py', 'feature/thing.py')", [(1,), (2,)]),
+    (f"{W} WHERE line_no > 0 AND {ERR} GROUP BY path HAVING path IN ('zzz')", ERROR),
+    (f"{W} WHERE {ERR} AND line_no > 0 GROUP BY path HAVING path IN ('zzz')", ERROR),
+    (f"{W} WHERE line_no > 0 GROUP BY path HAVING path LIKE 'src/%'", [(2,)]),
+    (f"{W} WHERE line_no > 0 AND {ERR} GROUP BY path HAVING path LIKE 'zzz%'", ERROR),
+    (f"{W} WHERE {ERR} AND line_no > 0 GROUP BY path HAVING path LIKE 'zzz%'", ERROR),
+    (f"{W} WHERE line_no > 0 GROUP BY path HAVING path LIKE 'zzz%' AND {ERR}", []),
+    (f"{W} WHERE line_no > 0 GROUP BY path HAVING {ERR} AND path LIKE 'zzz%'", ERROR),
+]
+
+
+@pytest.mark.parametrize("query, expected", PUSHED_HAVING_CASES)
+def test_moved_path_terms_beside_where_terms_and_a_raiser(tiny_repo, tiny_conn, query, expected):
+    _check(tiny_conn, tiny_repo, query, expected)
 
 
 # --- A literal 0 term stays in HAVING (SQLite 3.50.4) ----------------------

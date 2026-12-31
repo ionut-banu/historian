@@ -229,7 +229,12 @@ Pushdown:
 Each literal must be a text literal, and a `LIKE` pattern's only
 wildcard a single trailing `%` with no `NOT` and no `ESCAPE`; `NOT
 IN`, a `NULL` or numeric literal, and a comparison with another column
-are "anything else". Candidates are always taken from `ls-tree`'s own
+are "anything else". An operand that is a constant expression (no
+column, no function call, no clock keyword) which cannot raise and
+evaluates to text is offered as that text literal (see "Pushdown
+negotiation", folding); one that evaluates to `NULL` or a number is
+"anything else", since `path = 5 + 1` matches a file named `6` (TEXT
+affinity) and a scan that took it for no file would drop it. Candidates are always taken from `ls-tree`'s own
 output, never from the literals, so an untracked path is never
 blamed. A `LIKE` prefix is matched ASCII-case-insensitively, exactly
 as SQLite's `LIKE` is. Rows come in `ls-tree` order, except that
@@ -943,10 +948,10 @@ The planner does this, not the optimizer, so `--no-pushdown` rewrites
 the same terms; the `WHERE` `Filter` holds the rewritten terms, and a
 `WHERE` with no source is left exactly as bound. A source whose
 constant is an expression is offered to the scan as the `Filter` holds
-it, and no scan accepts it, so `path LIKE 'src/%' AND path = 'src/' ||
-'utils.py'` pushes nothing, where it pushed the `LIKE` before the
-expression was a source; folding such a constant to a literal for the
-scan is #199. A term the rewrite
+it, folded to a literal where the folding rule of "Pushdown
+negotiation" allows (#199), so `path LIKE 'src/%' AND path = 'src/' ||
+'utils.py'` blames one path: the rewritten `LIKE` is a constant term
+the scan is not offered, and the source term is. A term the rewrite
 leaves with no column reference (`line_no > 5` beside `line_no = 5`
 is `5 > 5`) is a constant term like any other and is decided once,
 before any row (next section): `WHERE path LIKE 'a' ESCAPE 'ab' AND
@@ -1223,7 +1228,9 @@ The optimizer's one job in v1.
    rewritten by constant propagation (see above), the same objects the
    `Filter` keeps: a term in which a column became a constant is
    offered with the constant in it, and a scan that recognises only a
-   column does not accept it. The `Filter`s directly
+   column does not accept it - except that an operand which folds
+   (the next subsection) is offered as its literal, in a copy of the
+   term; the `Filter` keeps the term unfolded. The `Filter`s directly
    above the scan are negotiated, in the order SQLite runs their terms:
    the `WHERE` `Filter`, then the `Filter` of `HAVING` terms that moved
    below the aggregate (see above, #194), which sits directly above the
@@ -1240,6 +1247,38 @@ deleted, and then every scan becomes a place where wrong rows reach
 the user. Keeping the filter costs one pass over an already-reduced
 row set, and confines any pushdown bug to performance rather than
 correctness.
+
+#### Folding a constant operand to a literal
+
+A scan recognises a column against text literals, and a constant
+expression is not one (`path = 'src/' || 'utils.py'`, `path IN ('a' ||
+'b')`, `path LIKE 'src/' || '%'`). Before a term is offered, each
+operand of it that is a constant expression is replaced, in a copy of
+the term, by the text literal it evaluates to, when all of these hold:
+
+- the operand has no column reference, no function call and no clock
+  keyword (`is_constant_term` of the operand; a `FixedColumnRef` is
+  its constant and counts as constant) and is not already a literal;
+- the operand cannot raise (`can_raise` of the operand, the rule
+  below): a constant that can raise is never evaluated while planning,
+  so no error is raised or hidden there, and the term is offered
+  unfolded (a scan does not accept it);
+- the operand is an operand of a comparison, an `IN` list or a `LIKE`
+  pattern on the scan side of the term, and it evaluates, through the
+  one expression evaluator, to text. `NULL` and numbers are not folded,
+  because the column's affinity would convert them and the folded
+  literal would not mean what the original does (`path = 5 + 1`
+  matches a file named `6`); a term with one such element in an `IN`
+  list is offered unfolded as a whole.
+
+The copy is what the scan sees and what `--explain` prints on the scan
+line; the `Filter` and its line show the term as bound. Which terms
+are offered, in which order and when none is (the raise rule below) is
+decided on the original terms, so folding never moves a term into or
+out of the offered prefix. No new collation or affinity is involved: v1
+has no `COLLATE`, a folded text literal compares to `path` exactly as
+the expression's text value did, and the `Filter` still runs the
+original.
 
 #### Pushdown cannot change which error is raised
 

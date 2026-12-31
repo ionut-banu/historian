@@ -608,3 +608,124 @@ def test_optimizing_twice_gives_the_same_result_as_once():
     assert len(_scan_of(once).pushed()) == len(_scan_of(twice).pushed()) == 1
     first = _scan_of(twice).source()
     assert len(first.offered) == 2  # one per call: the second call starts from nothing
+
+
+# --- Folding a constant operand to a text literal (#199) -------------------------
+#
+# A second double, over a made-up `labels(name TEXT, n INTEGER)` table, that
+# accepts `name = <text literal>` only, so what it is offered shows what the
+# optimizer built.
+
+from historian.plan.explain import format_expr  # noqa: E402
+
+_LABELS = Schema(columns=(Column("name", ColumnType.TEXT), Column("n", ColumnType.INTEGER)))
+
+
+class _TextEqSource:
+    schema = _LABELS
+
+    def __init__(self, capabilities: frozenset[str] = frozenset({"name_eq"})) -> None:
+        self._capabilities = capabilities
+        self.offered: list[object] = []
+        self.accepted: list[object] = []
+
+    def capabilities(self) -> set[str]:
+        return set(self._capabilities)
+
+    def accepts(self, term: object) -> bool:
+        self.offered.append(term)
+        ok = (
+            isinstance(term, BinaryOp)
+            and term.op is Op.EQ
+            and isinstance(term.left, BoundColumnRef)
+            and isinstance(term.right, Literal)
+            and type(term.right.value) is str
+        )
+        if ok:
+            self.accepted.append(term)
+        return ok
+
+    def scan(self, pushed: Sequence[object] = ()) -> Iterator[Row]:
+        yield ("ab", 1)
+        yield ("x", 2)
+
+
+def _label_plan(sql: str, source: _TextEqSource):
+    bound = bind(parse(tokenize(sql)), catalog={"labels": _LABELS})
+    return bound, optimize(plan(bound, Path("/nonexistent"), tables={"labels": lambda repo: source}))
+
+
+def test_a_foldable_operand_is_offered_as_a_copy_with_the_literal_and_the_filter_keeps_the_original():
+    source = _TextEqSource()
+    bound, tree = _label_plan("SELECT n FROM labels WHERE name = 'a' || 'b'", source)
+
+    assert [format_expr(term) for term in source.offered] == ["name = 'ab'"]
+    assert source.offered[0] is not bound.where
+    assert source.accepted == source.offered
+    assert _scan_of(tree).pushed() == tuple(source.offered)
+    filter_node = child_of(tree)
+    assert isinstance(filter_node, Filter)
+    assert filter_node.predicate() is bound.where
+    assert format_expr(bound.where) == "name = 'a' || 'b'"
+    assert list(tree.rows()) == [(1,)]
+
+
+def test_a_foldable_term_before_a_raiser_is_offered_folded_and_the_raiser_is_not():
+    source = _TextEqSource()
+    _label_plan("SELECT n FROM labels WHERE name = 'a' || 'b' AND (n LIKE 'a' ESCAPE n)", source)
+    assert [format_expr(term) for term in source.offered] == ["name = 'ab'"]
+
+
+def test_a_foldable_term_after_a_raiser_is_not_offered_folded_or_not():
+    source = _TextEqSource()
+    _label_plan("SELECT n FROM labels WHERE (n LIKE 'a' ESCAPE n) AND name = 'a' || 'b'", source)
+    assert source.offered == []
+
+
+def test_a_raising_operand_is_never_evaluated_or_folded():
+    source = _TextEqSource()
+    bound, tree = _label_plan("SELECT n FROM labels WHERE name = ('a' LIKE 'a' ESCAPE 'ab') || ''", source)
+    assert source.offered == []  # a raiser is never offered
+    assert _scan_of(tree).pushed() == ()
+    with pytest.raises(EvalError):
+        list(tree.rows())
+
+
+@pytest.mark.parametrize(
+    "where",
+    ["name = 5 + 1", "name = NULL + 1", "name = n", "name <> 'a' || 'b'", "name = 'a'", "name = name || ''"],
+)
+def test_a_term_with_no_foldable_operand_is_offered_as_the_identical_object(where):
+    source = _TextEqSource()
+    bound, _tree = _label_plan(f"SELECT n FROM labels WHERE {where}", source)
+    assert len(source.offered) == 1
+    assert source.offered[0] is bound.where
+
+
+def test_an_in_list_with_one_unfoldable_element_is_offered_unfolded_as_a_whole():
+    source = _TextEqSource()
+    bound, _tree = _label_plan("SELECT n FROM labels WHERE name IN ('a' || 'b', 5 + 1)", source)
+    assert source.offered == [bound.where]
+
+
+def test_a_source_with_no_capabilities_is_offered_nothing_and_nothing_is_evaluated(monkeypatch):
+    from historian.plan import optimizer
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("evaluate called")
+
+    monkeypatch.setattr(optimizer, "evaluate", refuse)
+    source = _TextEqSource(capabilities=frozenset())
+    _bound, tree = _label_plan("SELECT n FROM labels WHERE name = 'a' || 'b'", source)
+    assert source.offered == []
+    assert _scan_of(tree).pushed() == ()
+
+
+def test_a_deep_concatenation_folds_without_recursion():
+    depth = 900
+    operand = " || ".join(["'a'"] * depth)
+    source = _TextEqSource()
+    bound = bind(parse(tokenize(f"SELECT n FROM labels WHERE name = {operand}")), catalog={"labels": _LABELS})
+    optimize(plan(bound, Path("/nonexistent"), tables={"labels": lambda repo: source}))
+    assert len(source.accepted) == 1
+    assert source.accepted[0].right.value == "a" * depth

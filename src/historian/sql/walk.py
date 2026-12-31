@@ -291,6 +291,7 @@ def _same_node_fields(a: Expr, b: Expr) -> bool:
             type(a.value) is type(b.value)
             and a.value == b.value
             and a.int64_min_spelling == b.int64_min_spelling
+            and a.real_spelling == b.real_spelling
             and a.ordinal_capable == b.ordinal_capable
             and a.keyword == b.keyword
         )

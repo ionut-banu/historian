@@ -1253,7 +1253,7 @@ class _Parser:
             )
         if token.type is TokenType.REAL:
             self._advance()
-            return Literal(value=text_to_real(token.text), position=token.position)
+            return Literal(value=text_to_real(token.text), position=token.position, real_spelling=True)
         if token.type is TokenType.STRING:
             self._advance()
             return Literal(value=token.text, position=token.position)

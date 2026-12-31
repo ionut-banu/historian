@@ -1498,6 +1498,38 @@ where it is: `total(x)` in `WHERE` is a misuse, `SELECT total(x) FROM
 blame HAVING ...` is an aggregate query, and the scalar `max(x, y)` is
 not an aggregate at all.
 
+`likelihood(x, p)`'s second argument (#204). SQLite checks it when the
+statement is prepared, not when it runs: `p`, with parentheses
+stripped, must be a REAL literal - a number token written with a `.`
+(or, once #6 lands, an exponent) - whose value, read by `text_to_real`,
+is at most 1.0. Anything else is `second argument to likelihood() must
+be a constant between 0.0 and 1.0`, with the function name in the
+spelling the query used (`LIKELIHOOD()`; a quoted `"LIKELIHOOD"`
+reports `LIKELIHOOD()` too). It is a test of the spelling, not of the
+value: the INTEGER literals `0` and `1` are errors, and so are `0x1`,
+an integer token too large for int64 (`99999999999999999999` has a
+REAL value but is not a REAL token), any sign (`-0.5`, `+0.5`,
+`(+0.5)`, `-0.0`), a string (`'0.5'`), `NULL`, `TRUE`, a column, a
+call, `COLLATE`, and every expression even when it is constant
+(`0.25 + 0.25`, `1 - 1`, `0.5 * 4`, `abs(0.5)`, `CAST(.5 AS REAL)`).
+Accepted: `0.0`, `0.`, `.5`, `00.5`, `1.0`, `1.`, `((0.5))`, and
+`1.0000000000000001`, which reads as exactly 1.0. Rejected: `1.5`,
+`2.0`, `1.0000000000000002`. A wrong argument count is `wrong number
+of arguments to function likelihood()` and the first argument is not
+checked (`likelihood(NULL, 0.5)` is accepted); `likely` and `unlikely`
+take one argument and have no such check. The error is one more
+recorded error of the walk above, in the same place as a wrong
+argument count: recorded at the call, before its arguments are walked
+(so a `no such function` or `no such column` inside either argument, or
+later in the same expression, replaces it), the last one in an
+expression winning, and across select-list items and clauses the first
+with an error winning (so `SELECT likelihood(x, 2), ghost` is the
+likelihood error and `SELECT likelihood(x, 2) + ghost` is `no such
+column: ghost`). It is measured equal to a wrong-count call's slot in
+every clause and in aggregate arguments. A call with a valid `p` is an
+ordinary call SQLite accepts and historian does not implement,
+rejected late as above.
+
 Do not invent runtime type errors. SQLite is permissive - comparing a
 string to an integer is a valid comparison with a defined answer, not
 a failure. Every error historian raises that SQLite does not is a

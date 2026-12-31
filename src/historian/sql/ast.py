@@ -192,6 +192,14 @@ class Literal(Expr):
     evaluator reads the field and never infers the spelling from
     `value`.
 
+    `real_spelling` is True for exactly the `REAL` tokens (a number
+    written with a `.`), unsigned: the one fact `likelihood(x, p)`'s
+    prepare-time check needs (#204, spec §3 "Errors"). It is a test of
+    the token, and `value` cannot answer it: an `INTEGER` token past
+    int64 has a float `value` too (`99999999999999999999`). Set by the
+    parser only; a string, `NULL`, an `INTEGER` token, a keyword and a
+    fold are False.
+
     `ordinal_capable` is False for exactly two things, both SQLite's
     `TK_TRUEFALSE`: the constant the parser makes of `x IN ()` / `x NOT
     IN ()` (`sql/fold.py`, #185) and the keyword `TRUE`/`FALSE` the
@@ -209,6 +217,7 @@ class Literal(Expr):
     value: Value
     position: Position
     int64_min_spelling: bool = False
+    real_spelling: bool = False
     ordinal_capable: bool = True
     keyword: bool = False
 

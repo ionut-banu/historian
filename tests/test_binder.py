@@ -3424,3 +3424,47 @@ def test_the_clock_keyword_is_no_bare_column_for_the_group_by_rules():
         with pytest.raises(BindError) as raised:
             _bind(sql)
         assert "reads the clock" in str(raised.value)
+
+
+# --- likelihood's second argument (issue #204) ----------------------------------
+
+
+@pytest.mark.parametrize("p", ["0", "1", "2", "-0.5", "+0.5", "'0.5'", "NULL", "line_no", "0.25 + 0.25", "1.5", "99999999999999999999"])
+def test_likelihood_with_a_bad_second_argument_is_sqlites_error(p):
+    error = _bind_error(f"SELECT LikeLihood(line_no, {p}) FROM blame")
+    assert str(error) == "second argument to LikeLihood() must be a constant between 0.0 and 1.0"
+
+
+@pytest.mark.parametrize("p", ["0.0", ".5", "1.", "((0.5))", "1.0000000000000001"])
+def test_likelihood_with_a_valid_second_argument_is_the_unsupported_builtin(p):
+    error = _bind_error(f"SELECT likelihood(line_no, {p}) FROM blame")
+    assert str(error).startswith("likelihood() is a SQLite built-in function that historian does not implement")
+
+
+def test_likelihood_error_is_recorded_before_its_arguments_are_walked():
+    assert str(_bind_error("SELECT likelihood(ghost, 2) FROM blame")) == "no such column: ghost"
+    assert str(_bind_error("SELECT likelihood(line_no, 2), ghost FROM blame")).startswith("second argument")
+
+
+def test_likelihood_arity_is_checked_first_and_likely_has_no_check():
+    assert str(_bind_error("SELECT likelihood(line_no) FROM blame")) == "wrong number of arguments to function likelihood()"
+    assert str(_bind_error("SELECT unlikely(line_no, 0.5) FROM blame")) == "wrong number of arguments to function unlikely()"
+    assert str(_bind_error("SELECT likely(line_no) FROM blame")).startswith("likely() is a SQLite built-in")
+
+
+def test_likelihood_check_reads_the_spelling_not_the_value_type():
+    """An INTEGER token cannot have a float value at most 1.0, so only a
+    hand-built tree tells the record from the value (issue #204): a float
+    0.5 that was not written as a REAL token is the error."""
+    from historian.sql.ast import FunctionCall, Literal
+    from historian.sql.bind_expr import _is_bad_likelihood
+
+    pos = Position(line=1, column=1, offset=0)
+    first = Literal(1, pos)
+
+    def call(second):
+        return FunctionCall(name="likelihood", args=(first, second), position=pos)
+
+    assert _is_bad_likelihood(call(Literal(0.5, pos))) is True
+    assert _is_bad_likelihood(call(Literal(0.5, pos, real_spelling=True))) is False
+    assert _is_bad_likelihood(call(Literal(1.5, pos, real_spelling=True))) is True

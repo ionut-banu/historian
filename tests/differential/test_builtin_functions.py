@@ -55,6 +55,7 @@ _EXACT = (
     re.compile(r"wrong number of arguments to function .+\(\)"),
     re.compile(r"misuse of window function .+\(\)"),
     re.compile(r"aggregate functions are not allowed in the GROUP BY clause"),
+    re.compile(r"second argument to .+\(\) must be a constant between 0\.0 and 1\.0"),
 )
 _MISUSE = re.compile(r"misuse of (aggregate|aliased aggregate)\b.*")
 _HAVING = re.compile(r"HAVING clause on a non-aggregate query|HAVING requires an aggregate query\b.*")
@@ -108,8 +109,6 @@ def _compare(conn, query: str, written: str | None = None, implemented: bool = F
         if written is not None and _is_unsupported(got, written):
             return None
         return f"sqlite accepts it; historian: {got!r}, expected the unsupported-function error for {written}\n  {query}"
-    if expected.lower().startswith("second argument to likelihood()"):
-        return None  # #204: SQLite's own prepare-time check, not implemented
     if got is None:
         return f"historian accepted it, sqlite: {expected}\n  {query}"
     if any(pattern.fullmatch(expected) for pattern in _EXACT):

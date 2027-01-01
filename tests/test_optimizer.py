@@ -708,6 +708,25 @@ def test_an_in_list_with_one_unfoldable_element_is_offered_unfolded_as_a_whole()
     assert source.offered == [bound.where]
 
 
+@pytest.mark.parametrize(
+    "where",
+    [
+        "name NOT IN ('a' || 'b')",
+        "name <> 'a' || 'b'",
+        "name NOT LIKE 'a' || '%'",
+        "name LIKE 'a' || '%' ESCAPE '!'",
+    ],
+)
+def test_a_shape_outside_eq_in_and_like_is_offered_as_the_identical_term_even_with_a_foldable_operand(where):
+    # QA (#199): folding NOT IN survived the engineer's tests because the
+    # real BlameScan rejects those shapes either way; a source that
+    # records what it is offered sees the difference.
+    source = _TextEqSource()
+    bound, _tree = _label_plan(f"SELECT n FROM labels WHERE {where}", source)
+    assert len(source.offered) == 1
+    assert source.offered[0] is bound.where
+
+
 def test_a_source_with_no_capabilities_is_offered_nothing_and_nothing_is_evaluated(monkeypatch):
     from historian.plan import optimizer
 
